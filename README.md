@@ -100,3 +100,19 @@ Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Pla
 - `src\updater.rs` llama.cpp-Updater
 - `src\system.rs` RAM, GPU (NVML), Port→PID, Autostart
 - `modelle.json`, `profile\`, `einstellungen.json`, `messwerte.json`, `logs\start.log` Daten neben der exe
+
+## Fertige exe von GitHub (CI)
+
+`.github/workflows/build.yml` baut auf GitHub Actions (Windows, Rust stable) bei jedem Push auf `main`,
+bei Pull Requests und von Hand (Actions → build → Run workflow). Ergebnis ist ein Zip mit `LlamaControl.exe`
+und README, dazu die SHA256, als Artefakt am Lauf (90 Tage). Vorher läuft `LlamaControl.exe --plan` als Selbsttest.
+
+Release: Version in `Cargo.toml` hochsetzen, committen, dann Tag mit derselben Nummer pushen:
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Der Lauf prüft, dass Tag und `Cargo.toml` übereinstimmen, und legt ein GitHub-Release mit Zip und SHA256 an.
+`modelle.json` liegt nicht im Paket: neben die exe legen oder über „Bibliothek durchsuchen“ anlegen.

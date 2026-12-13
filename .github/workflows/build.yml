@@ -1,0 +1,102 @@
+# Baut LlamaControl.exe auf Windows.
+# - jeder Push auf main und jeder Pull Request: Paket als Artefakt am Lauf (90 Tage)
+# - Tag v* (z. B. v0.2.0): zusätzlich GitHub-Release mit Zip und SHA256
+# - von Hand: Actions → build → Run workflow
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version bestimmen
+        id: version
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($tag -ne $cargo) {
+              Write-Error "Tag v$tag passt nicht zur Version $cargo in Cargo.toml"
+              exit 1
+            }
+            $name = "v$cargo"
+          } else {
+            $name = "v$cargo-$($env:GITHUB_SHA.Substring(0, 7))"
+          }
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - name: Bauen
+        run: cargo build --release --locked
+
+      - name: Selbsttest ohne Fenster
+        shell: pwsh
+        run: |
+          # --plan liest nur modelle.json und GGUF-Köpfe; ohne Modelle muss es sauber durchlaufen
+          $p = Start-Process target\release\LlamaControl.exe -ArgumentList '--plan' -NoNewWindow -Wait -PassThru `
+               -RedirectStandardOutput plan.txt
+          Get-Content plan.txt
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Paket packen
+        id: paket
+        shell: pwsh
+        run: |
+          $name = "LlamaControl-${{ steps.version.outputs.name }}-windows-x64"
+          New-Item -ItemType Directory -Path "paket\$name" | Out-Null
+          Copy-Item target\release\LlamaControl.exe, README.md "paket\$name\"
+          Compress-Archive -Path "paket\$name\*" -DestinationPath "paket\$name.zip"
+          $hash = (Get-FileHash "paket\$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content -Encoding ascii "paket\$name.zip.sha256"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.paket.outputs.name }}
+          path: |
+            paket/${{ steps.paket.outputs.name }}.zip
+            paket/${{ steps.paket.outputs.name }}.zip.sha256
+          if-no-files-found: error
+
+    outputs:
+      paket: ${{ steps.paket.outputs.name }}
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.windows.outputs.paket }}
+          path: paket
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            paket/*.zip
+            paket/*.sha256
+          generate_release_notes: true
