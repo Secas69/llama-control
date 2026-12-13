@@ -1,5 +1,5 @@
 //! Modelle (modelle.json), Profile (profile\<id>\<Name>.json) und Einstellungen.
-//! Das Format ist mit der Python-Fassung vertraeglich; neue Felder haben Standardwerte.
+//! Das Format stammt aus der früheren Python-Fassung; neue Felder haben Standardwerte.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ pub struct Modell {
     /// gemessener oder bekannter KV-Bedarf (KiB je Token bei q8_0); sonst aus dem GGUF geschaetzt
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kv_kib_je_token: Option<f64>,
-    /// Altlasten der Python-Fassung, werden mitgeschleppt
+    /// Altlasten der früheren Python-Fassung, werden mitgeschleppt
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skript: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

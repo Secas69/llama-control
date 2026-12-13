@@ -3,7 +3,7 @@
 Steuerung für die llama.cpp-Server in `D:\ai\llamacpp`, als native Rust-exe (egui, kein Web, keine Python-Laufzeit).
 Bis 13.12.2026 hieß das Werkzeug **Qwen4-Server** (Ordner `..\qwen4_steuerung_rs`, exe `Qwen4-Server.exe`,
 MCP-Name `qwen4-server`); umbenannt, weil es alle Modelle steuert.
-Ersetzt die Python-Fassung in `..\qwen4_steuerung` (die bleibt unverändert als Rückfall liegen).
+Die frühere Python-Fassung (`..\qwen4_steuerung`) wurde am 13.12.2026 entfernt.
 Angelegt am 07./08.12.2026.
 
 ## Starten
@@ -13,8 +13,7 @@ Angelegt am 07./08.12.2026.
 Modell wechseln, Mit Windows starten, Dunkler Modus, Beenden. Linksklick öffnet das Fenster.
 Eine zweite Instanz holt nur das Fenster der ersten nach vorn.
 
-Läuft die alte Python-Steuerung noch, ist Port 8099 belegt; die Rust-Fassung zeigt das unten rechts an.
-Nur eine von beiden benutzen.
+Ist Port 8099 schon belegt (etwa von einer zweiten, alten Steuerung), zeigt Llama Control das unten rechts an.
 
 Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --versteckt`.
 

@@ -10,4 +10,8 @@ if /i "%~1"=="debug" set ART=
 start "" /belownormal /b /wait cmd /c "cargo build %ART% > build.log 2>&1"
 echo EXIT %ERRORLEVEL% >> build.log
 if /i "%~1"=="debug" goto :eof
-if exist target\release\LlamaControl.exe copy /y target\release\LlamaControl.exe LlamaControl.exe >nul
+if not exist target\release\LlamaControl.exe goto :eof
+rem eine laufende exe (Fenster oder --mcp) laesst sich nicht ueberschreiben, aber umbenennen
+if exist LlamaControl.exe.alt del /q LlamaControl.exe.alt 2>nul
+if exist LlamaControl.exe ren LlamaControl.exe LlamaControl.exe.alt
+copy /y target\release\LlamaControl.exe LlamaControl.exe >nul

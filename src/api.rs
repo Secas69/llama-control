@@ -1,4 +1,4 @@
-//! Steuer-API auf http://127.0.0.1:8099 (wie die Python-Fassung):
+//! Steuer-API auf http://127.0.0.1:8099:
 //!   GET  /status, /modelle, /health
 //!   POST /wechsel?modell=<id>, /start?modell=<id>, /stopp, /fenster
 

@@ -119,7 +119,7 @@ fn main() -> eframe::Result {
             ui_tx.clone(),
             Box::new(wecker(ctx_platz.clone())),
         ) {
-            zz.api_meldung = Some(format!("API-Port {} belegt ({e}) – läuft die alte Steuerung?", daten.api_port));
+            zz.api_meldung = Some(format!("API-Port {} belegt ({e}) – läuft schon eine andere Steuerung?", daten.api_port));
         }
     }
     tray::starten(z.clone(), kern_tx.clone(), ui_tx, Box::new(wecker(ctx_platz.clone())), dunkel.clone());
