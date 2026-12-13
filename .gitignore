@@ -1,0 +1,11 @@
+# Bauergebnisse
+/target
+*.exe
+*.alt
+build.log
+
+# Laufzeitdaten dieses Rechners
+/logs
+/updates
+einstellungen.json
+messwerte.json

@@ -1,0 +1,233 @@
+{
+  "api_port": 8099,
+  "modelle": [
+    {
+      "id": "qwen4",
+      "name": "Qwen4 35B-A3B (IQ4_XS)",
+      "skript": "qwen4",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "mmproj": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf",
+      "kontext": 65536,
+      "engram_q8": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\engram\\Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+      "engram_std": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 65536,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Kurz",
+          "kontext": 32768,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Lang",
+          "kontext": 131072,
+          "kv": "q8_0"
+        }
+      ],
+      "kv_kib_je_token": 13.3,
+      "sampling": {
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0
+      }
+    },
+    {
+      "id": "qwen4-abl",
+      "name": "Qwen4 35B-A3B abliterated (SC117, IQ4_XS)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\SC117\\Qwen4-35B-A3B-abliterated-UD-GGUF\\Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf",
+      "mmproj": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf",
+      "kontext": 65536,
+      "beschreibung": "SC117 abliterated-UD, Unsloth-Layout; Teil 2 = Kopie des Unsloth-Engrams (gleiche SHA256)",
+      "kv_kib_je_token": 13.3,
+      "engram_q8": "D:\\ai\\ai_models\\lmstudio\\unsloth\\Qwen4-35B-A3B-GGUF\\engram\\Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+      "sampling": {
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0
+      }
+    },
+    {
+      "id": "qwen38-q4km",
+      "name": "Qwen3.8 27B (Q4_K_M)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Qwen3.8-27B-UD-Q4_K_M\\Qwen3.8-27B-UD-Q4_K_M.gguf",
+      "mmproj": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Qwen3.8-27B-UD-Q4_K_M\\mmproj-F16.gguf",
+      "kontext": 32768,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 32768,
+          "kv": "q8_0",
+          "parameter": {
+            "ngl": 999,
+            "threads": 8,
+            "threads_batch": 16,
+            "batch": 2048,
+            "ubatch": 2048,
+            "flash": "on",
+            "temp": 0.8,
+            "top_p": 0.95,
+            "top_k": 40,
+            "min_p": 0.05,
+            "repeat_penalty": 1.0,
+            "presence_penalty": 0.0,
+            "frequency_penalty": 0.0,
+            "seed": -1,
+            "n_predict": -1
+          }
+        },
+        {
+          "name": "Sparsam",
+          "kontext": 16384,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 16384,
+          "kv": "f16"
+        }
+      ],
+      "sampling": {
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0
+      }
+    },
+    {
+      "id": "qwen38-q4xl",
+      "name": "Qwen3.8 27B (Q4_K_XL)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Qwen3.8-27B-UD-Q4_K_XL\\Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      "mmproj": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Qwen3.8-27B-UD-Q4_K_XL\\mmproj-F16.gguf",
+      "kontext": 16384,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 16384,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Sparsam",
+          "kontext": 8192,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 16384,
+          "kv": "f16"
+        }
+      ],
+      "sampling": {
+        "temp": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0
+      }
+    },
+    {
+      "id": "gemma3-27b",
+      "name": "Gemma 3 27B (Q4_K_M)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\google\\gemma-3-27b-it-GGUF\\gemma-3-27b-it-Q4_K_M.gguf",
+      "kontext": 32768,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 32768,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Sparsam",
+          "kontext": 16384,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 16384,
+          "kv": "f16"
+        }
+      ]
+    },
+    {
+      "id": "inkling2-mini",
+      "name": "Inkling 2 Mini (Q4_K, uncensored)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Inkling-2-Mini-Uncensored-AD-Q4_K\\Inkling-2-Mini-Uncensored-AD-Q4_K.gguf",
+      "mmproj": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\Inkling-2-Mini-Uncensored-AD-Q4_K\\mmproj-Inkling-2-Mini-Uncensored-BF16.gguf",
+      "kontext": 32768,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 32768,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Sparsam",
+          "kontext": 16384,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 16384,
+          "kv": "f16"
+        }
+      ]
+    },
+    {
+      "id": "rvn",
+      "name": "RVN multilingual (Q4_K_M, MTP)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\lmstudio-community\\RVN-Q4_K_M-multilingual-mtp\\RVN-Q4_K_M-multilingual-mtp.gguf",
+      "kontext": 32768,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 32768,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Sparsam",
+          "kontext": 16384,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 16384,
+          "kv": "f16"
+        }
+      ]
+    },
+    {
+      "id": "translategemma-27b",
+      "name": "TranslateGemma 27B (Q4_K_M)",
+      "datei": "D:\\ai\\ai_models\\lmstudio\\google\\translategemma-27b-it.Q4_K_M\\translategemma-27b-it.Q4_K_M.gguf",
+      "kontext": 16384,
+      "profile": [
+        {
+          "name": "Standard",
+          "kontext": 16384,
+          "kv": "q8_0"
+        },
+        {
+          "name": "Kurz",
+          "kontext": 8192,
+          "kv": "q4_0"
+        },
+        {
+          "name": "Genau",
+          "kontext": 8192,
+          "kv": "f16"
+        }
+      ]
+    }
+  ]
+}
