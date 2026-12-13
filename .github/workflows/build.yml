@@ -1,7 +1,8 @@
 # Baut LlamaControl.exe auf Windows.
-# - jeder Push auf main und jeder Pull Request: Paket als Artefakt am Lauf (90 Tage)
-# - Tag v* (z. B. v0.2.0): zusätzlich GitHub-Release mit Zip und SHA256
-# - von Hand: Actions → build → Run workflow
+# - jeder Push auf main: neue Version vX.Y.N automatisch (X.Y aus Cargo.toml, N zählt hoch),
+#   GitHub-Release mit Zip und SHA256 unter Releases
+# - Pull Request / von Hand (Actions → build → Run workflow): nur Paket als Artefakt am Lauf
+# - Tag v* von Hand gepusht: Release genau mit dieser Version (muss zu Cargo.toml passen)
 name: build
 
 on:
@@ -14,6 +15,7 @@ on:
 permissions:
   contents: read
 
+# Läufe auf main nacheinander, damit zwei Pushes nicht dieselbe Nummer bekommen
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -23,8 +25,15 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
+    outputs:
+      paket: ${{ steps.paket.outputs.name }}
+      tag: ${{ steps.version.outputs.tag }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -34,18 +43,34 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"' | Select-Object -First 1).Matches[0]
+          $maj = [int]$cargo.Groups[1].Value; $min = [int]$cargo.Groups[2].Value; $pat = [int]$cargo.Groups[3].Value
+          $release = 'false'
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
-            if ($tag -ne $cargo) {
-              Write-Error "Tag v$tag passt nicht zur Version $cargo in Cargo.toml"
-              exit 1
-            }
-            $name = "v$cargo"
+            $version = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($version -ne "$maj.$min.$pat") { Write-Error "Tag v$version passt nicht zu $maj.$min.$pat in Cargo.toml"; exit 1 }
+            $release = 'true'
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+            # höchste vorhandene Nummer zu X.Y suchen, eins weiter; ohne Tag gilt die Zahl aus Cargo.toml
+            $hoechste = git tag --list "v$maj.$min.*" | ForEach-Object {
+              if ($_ -match "^v$maj\.$min\.(\d+)$") { [int]$Matches[1] }
+            } | Sort-Object | Select-Object -Last 1
+            $neu = if ($null -eq $hoechste) { $pat } else { [Math]::Max($hoechste + 1, $pat) }
+            $version = "$maj.$min.$neu"
+            $release = 'true'
           } else {
-            $name = "v$cargo-$($env:GITHUB_SHA.Substring(0, 7))"
+            $version = "$maj.$min.$pat-$($env:GITHUB_SHA.Substring(0, 7))"
           }
-          "name=$name" >> $env:GITHUB_OUTPUT
+          if ($release -eq 'true') {
+            # Version auch in die exe schreiben (MCP serverInfo, Dateieigenschaften)
+            (Get-Content Cargo.toml -Raw) -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`"" |
+              Set-Content Cargo.toml -NoNewline
+            (Get-Content Cargo.lock -Raw) -replace '(name = "llama_control"\r?\nversion = )"[^"]+"', "`$1`"$version`"" |
+              Set-Content Cargo.lock -NoNewline
+          }
+          "Version $version, Release $release"
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+          "release=$release" >> $env:GITHUB_OUTPUT
 
       - name: Bauen
         run: cargo build --release --locked
@@ -63,7 +88,7 @@ jobs:
         id: paket
         shell: pwsh
         run: |
-          $name = "LlamaControl-${{ steps.version.outputs.name }}-windows-x64"
+          $name = "LlamaControl-${{ steps.version.outputs.tag }}-windows-x64"
           New-Item -ItemType Directory -Path "paket\$name" | Out-Null
           Copy-Item target\release\LlamaControl.exe, README.md "paket\$name\"
           Compress-Archive -Path "paket\$name\*" -DestinationPath "paket\$name.zip"
@@ -79,11 +104,8 @@ jobs:
             paket/${{ steps.paket.outputs.name }}.zip.sha256
           if-no-files-found: error
 
-    outputs:
-      paket: ${{ steps.paket.outputs.name }}
-
   release:
-    if: github.ref_type == 'tag'
+    if: needs.windows.outputs.release == 'true'
     needs: windows
     runs-on: ubuntu-latest
     permissions:
@@ -94,9 +116,14 @@ jobs:
           name: ${{ needs.windows.outputs.paket }}
           path: paket
 
+      # legt den Tag am gebauten Commit an (bei Tag-Push gibt es ihn schon)
       - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.windows.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Llama Control ${{ needs.windows.outputs.tag }}
+          make_latest: true
+          generate_release_notes: true
           files: |
             paket/*.zip
             paket/*.sha256
-          generate_release_notes: true

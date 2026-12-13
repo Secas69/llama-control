@@ -101,18 +101,19 @@ Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Pla
 - `src\system.rs` RAM, GPU (NVML), Port→PID, Autostart
 - `modelle.json`, `profile\`, `einstellungen.json`, `messwerte.json`, `logs\start.log` Daten neben der exe
 
-## Fertige exe von GitHub (CI)
+## Fertige exe herunterladen
 
-`.github/workflows/build.yml` baut auf GitHub Actions (Windows, Rust stable) bei jedem Push auf `main`,
-bei Pull Requests und von Hand (Actions → build → Run workflow). Ergebnis ist ein Zip mit `LlamaControl.exe`
-und README, dazu die SHA256, als Artefakt am Lauf (90 Tage). Vorher läuft `LlamaControl.exe --plan` als Selbsttest.
+Neueste Version: **https://github.com/viktoschi/llama-control/releases/latest** – dort liegt
+`LlamaControl-vX.Y.N-windows-x64.zip` (exe + README) mit SHA256-Datei.
 
-Release: Version in `Cargo.toml` hochsetzen, committen, dann Tag mit derselben Nummer pushen:
+`.github/workflows/build.yml` baut auf GitHub Actions (Windows, Rust stable):
 
-```
-git tag v0.2.0
-git push origin v0.2.0
-```
+- **Jeder Push auf `main`** wird automatisch eine neue Version `vX.Y.N` mit GitHub-Release. `X.Y` kommt aus
+  `Cargo.toml`, `N` zählt von selbst hoch. Die Nummer wird auch in die exe geschrieben.
+  Für einen größeren Sprung `version` in `Cargo.toml` hochsetzen (z. B. `0.2.0`), dann geht es bei `v0.2.0` weiter.
+- **Pull Requests** und **von Hand** (Actions → build → Run workflow): nur Paket als Artefakt am Lauf (90 Tage).
+- Ein von Hand gepushter Tag `vX.Y.Z` gibt ein Release mit genau dieser Nummer; sie muss zu `Cargo.toml` passen.
 
-Der Lauf prüft, dass Tag und `Cargo.toml` übereinstimmen, und legt ein GitHub-Release mit Zip und SHA256 an.
-`modelle.json` liegt nicht im Paket: neben die exe legen oder über „Bibliothek durchsuchen“ anlegen.
+Vor dem Packen läuft `LlamaControl.exe --plan` als Selbsttest. Die Tags entstehen auf GitHub; lokal holt
+`git fetch --tags` sie ab. `modelle.json` liegt nicht im Paket: neben die exe legen oder über
+„Bibliothek durchsuchen“ anlegen.
