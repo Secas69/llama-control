@@ -12,6 +12,7 @@ echo EXIT %ERRORLEVEL% >> build.log
 if /i "%~1"=="debug" goto :eof
 if not exist target\release\LlamaControl.exe goto :eof
 rem eine laufende exe (Fenster oder --mcp) laesst sich nicht ueberschreiben, aber umbenennen
-if exist LlamaControl.exe.alt del /q LlamaControl.exe.alt 2>nul
-if exist LlamaControl.exe ren LlamaControl.exe LlamaControl.exe.alt
+rem alte beiseitegelegte exes loeschen (in Benutzung: bleiben stehen)
+for %%f in (LlamaControl*.alt) do del /q "%%f" 2>nul
+if exist LlamaControl.exe ren LlamaControl.exe "LlamaControl.%RANDOM%%RANDOM%.alt"
 copy /y target\release\LlamaControl.exe LlamaControl.exe >nul

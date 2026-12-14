@@ -125,6 +125,29 @@ impl App {
         self.daten.modelle.get(self.gewaehlt)
     }
 
+    /// modelle.json, GGUF-Analysen, Messwerte und Profilliste frisch von der Platte lesen.
+    /// Ungespeicherte Profiländerungen bleiben stehen.
+    fn neu_einlesen(&mut self) {
+        let id = self.modell().map(|m| m.id.clone());
+        self.daten = konfig::modelle_laden();
+        self.analysen.clear();
+        self.messungen = plan::messungen_laden();
+        self.messungen_zeit = Instant::now();
+        let i = id
+            .and_then(|id| self.daten.modelle.iter().position(|m| m.id == id))
+            .unwrap_or(0);
+        if self.profil != self.profil_gespeichert {
+            self.gewaehlt = i;
+            if let Some(m) = self.modell().cloned() {
+                self.profile = konfig::profile_liste(&m);
+                self.analyse_anfordern(&m);
+            }
+        } else {
+            self.modell_waehlen(i);
+        }
+        self.melden("Modelle, Analysen und Messwerte neu eingelesen");
+    }
+
     fn modell_waehlen(&mut self, i: usize) {
         self.gewaehlt = i;
         let Some(m) = self.daten.modelle.get(i).cloned() else { return };
@@ -569,7 +592,18 @@ impl App {
             return;
         };
         let analyse = self.analysen.get(&modell.id).cloned();
-        ui.label(RichText::new(modell.anzeige()).size(22.0).strong());
+        let mut neu = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(modell.anzeige()).size(22.0).strong());
+            neu = ui
+                .button("Neu einlesen")
+                .on_hover_text("modelle.json, GGUF-Dateien, Messwerte und Profile neu von der Platte lesen")
+                .clicked();
+        });
+        if neu {
+            self.neu_einlesen();
+            return;
+        }
         match &analyse {
             None => {
                 ui.horizontal(|ui| {
