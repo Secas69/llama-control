@@ -330,6 +330,11 @@ impl eframe::App for App {
         if self.messungen_zeit.elapsed().as_secs() >= 5 {
             self.messungen = plan::messungen_laden();
             self.messungen_zeit = Instant::now();
+            // fehlgeschlagene Analysen neu versuchen (z. B. Download inzwischen fertig)
+            self.analysen.retain(|_, r| r.is_ok());
+            if let Some(m) = self.modell().cloned() {
+                self.analyse_anfordern(&m);
+            }
         }
     }
 
