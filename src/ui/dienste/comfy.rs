@@ -51,7 +51,7 @@ pub struct ComfyUi {
     erreichbar: Arc<Mutex<Erreichbar>>,
     /// dorthin wuerde ComfyUI installiert
     ziel: PathBuf,
-    /// Auswahl fuer den Reiter „Für andere Programme“; None = beim naechsten Mal suchen
+    /// Auswahl fuer den Reiter „Bildmodelle“; None = beim naechsten Mal suchen
     pub(super) dateien: Option<comfy::Modelldateien>,
 }
 
@@ -205,7 +205,8 @@ impl Dienste {
                     hinweis(ui, "aktuell");
                 }
             });
-            if let Some(f) = &neueste {
+            // ComfyUI gibt kleine Nachtraege ohne eigene Veroeffentlichung heraus; dann ist das Installierte neuer
+            if let Some(f) = neueste.filter(|_| update.is_some()) {
                 zeile(ui, "Neueste", |ui| {
                     ui.label(fett(&f.version));
                     hinweis(ui, format!("vom {}", f.datum));

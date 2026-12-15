@@ -23,6 +23,7 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
 - **Starter models.** No model yet? Download MiniCPM5 1B (0.7 GB) or 2B (1.6 GB) with one click.
 - **Optional agent mode in the chat.** The model can read and write files in one working folder. Leaving it or running commands
   needs a second, explicit checkbox. Off by default, and the chat asks before each call.
+- **Optional images in the chat.** Ask your text model for a picture; ComfyUI paints it and it shows up in the chat.
 - **Optional web search in the chat.** One switch adds Exa search to the browser chat, no account or setup needed. Off by default,
   because search queries leave your PC.
 - **Generates images** through ComfyUI. The language model is unloaded first and ComfyUI is started when needed.

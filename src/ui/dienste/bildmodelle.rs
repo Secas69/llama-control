@@ -1,4 +1,4 @@
-//! Reiter „Für andere Programme“ von ComfyUI: je Modell ein Formular mit Auswahl der Dateien.
+//! Reiter „Bildmodelle“ von ComfyUI: je Modell ein Formular mit Auswahl der Dateien.
 
 use super::Dienste;
 use crate::comfy::{self, BildModell, Familie, Modelldateien};
@@ -12,8 +12,8 @@ impl Dienste {
         let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
         hinweis(
             ui,
-            "Diese Bildmodelle können OpenCode und andere Programme anfordern. Im Browser brauchst du die Liste nicht: \
-             ComfyUI startet ohne Modell, du wählst es dort in den Nodes.",
+            "Diese Modelle malen Bilder im Chat und für OpenCode. In ComfyUI selbst brauchst du die Liste nicht: \
+             Es startet ohne Modell, du wählst es dort in den Nodes.",
         );
         ui.add_space(4.0);
         let mut suchen = false;

@@ -5,16 +5,24 @@ use crate::arbeitsordner::{BEFEHL_SEKUNDEN, VERLASSEN};
 use crate::argumente;
 use crate::konfig::{self, Einstellungen, Modell, Profil};
 use crate::plan::{Modus, Plan};
+use crate::{bildwerkzeug, weiche};
 use serde_json::json;
 use std::fmt::Display;
 use std::path::Path;
 
-/// Eigene MCP-Server fuer den Chat, als Wert fuer `--mcp-servers-json`; beide sind diese exe
+/// Kuerzer schliefe das Modell schon ein, waehrend man seine Antwort liest; laenger muesste man auf jedes Bild warten
+pub const SCHLAF_NACH_S: u64 = 45;
+
+/// Eigene MCP-Server fuer den Chat, als Wert fuer `--mcp-servers-json`; alle sind diese exe
 fn mcp_server(e: &Einstellungen) -> Option<String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let mut server = serde_json::Map::new();
     if e.websuche {
         server.insert("exa".into(), json!({"command": exe, "args": ["--websuche"], "timeout_ms": 45_000}));
+    }
+    if e.bilder_chat {
+        let argumente = ["--bildwerkzeug".to_string(), e.weiche_port.to_string()];
+        server.insert("bild".into(), json!({"command": exe, "args": argumente, "timeout_ms": bildwerkzeug::SEKUNDEN * 1000}));
     }
     if e.agent {
         let mut argumente = vec!["--arbeitsordner".to_string(), konfig::arbeitsordner(e).display().to_string()];
@@ -78,6 +86,11 @@ pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, e: &Einstell
         add(&[&"--presence-penalty", &o.presence_penalty]);
     }
     add(&[&"--seed", &q.seed, &"-n", &q.n_predict]);
+    // Passt kein Bildmodell daneben, gibt llama-server den Grafikspeicher nach einer Pause frei; die naechste Nachricht laedt neu
+    let rest = plan.speicher.gpu_frei - plan.gpu_bedarf();
+    if e.bilder_chat && plan.modus != Modus::Cpu && rest < weiche::BILD_PLATZ_MIB {
+        add(&[&"--sleep-idle-seconds", &SCHLAF_NACH_S]);
+    }
     // Der Chat fragt vor jedem Aufruf, bis man ein Werkzeug dauerhaft erlaubt
     if let Some(server) = mcp_server(e) {
         add(&[&"--mcp-servers-json", &server]);
@@ -114,6 +127,15 @@ mod tests {
         assert!(!bauen(&modell, &a, &p, &Plan::default(), &nur_haken).join(" ").contains("--arbeitsordner"));
         let beides = Einstellungen { agent: true, ..nur_haken };
         assert!(bauen(&modell, &a, &p, &Plan::default(), &beides).join(" ").contains(VERLASSEN));
+        let mut e = Einstellungen { bilder_chat: true, ..Default::default() };
+        let mut plan = Plan::default();
+        plan.speicher.gpu_frei = 24_000.0;
+        assert!(!bauen(&modell, &a, &p, &plan, &e).join(" ").contains("--sleep-idle-seconds"), "genug Platz neben dem Modell");
+        plan.speicher.gpu_frei = 5_000.0;
+        let eng = bauen(&modell, &a, &p, &plan, &e).join(" ");
+        assert!(eng.contains("--bildwerkzeug") && eng.contains("--sleep-idle-seconds 45"), "{eng}");
+        e.bilder_chat = false;
+        assert!(!bauen(&modell, &a, &p, &plan, &e).join(" ").contains("--sleep"));
         let mit_suche = werkzeuge(false);
         let i = mit_suche.iter().position(|t| t == "--mcp-servers-json").unwrap();
         let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();

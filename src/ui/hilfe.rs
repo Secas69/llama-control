@@ -130,6 +130,11 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "An, wenn du aktuelle Dinge fragst. Aus, wenn nichts nach außen gehen soll.",
     ),
     (
+        "Bilder im Chat",
+        "Schreib im Chat einfach „mal mir …“. Das Textmodell gibt den Auftrag an ComfyUI weiter, und das fertige Bild erscheint klein im Chat; ein Klick zeigt es groß. Passen beide nicht zusammen auf die Grafikkarte, macht das Textmodell nach 45 Sekunden Pause Platz und lädt bei der nächsten Nachricht neu. Gilt ab dem nächsten Start des Modells.",
+        "An, wenn du Bilder im Chat möchtest. Während du spielst, malt es nichts, dann fehlt der Platz.",
+    ),
+    (
         "Agent-Modus",
         "Als Agent antwortet das Modell im Chat nicht nur, es kann auch Dateien lesen und schreiben. Das geht nur im Arbeitsordner, außer du setzt den zusätzlichen Haken zum Verlassen. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
         "Leg in den Arbeitsordner nur Kopien, denn das Modell kann Dateien dort überschreiben.",
@@ -273,7 +278,7 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
             schritte: &[
                 "ComfyUI installieren, starten und „Im Browser öffnen“ anklicken.",
                 "Ein Bildmodell herunterladen, zum Beispiel über die Vorlagen in ComfyUI. Es zeigt dort an, welche Dateien fehlen und wohin sie gehören.",
-                "Im Browser wählst du das Modell in ComfyUI selbst. Nur wenn auch OpenCode Bilder anfordern soll, trägst du es unter „Für andere Programme“ ein.",
+                "Im Browser wählst du das Modell in ComfyUI selbst. Für Bilder im Chat und in OpenCode trägst du es unter „Bildmodelle“ ein.",
             ],
         },
     ),

@@ -8,8 +8,9 @@
 
 use crate::comfy::{self, Auftrag, BildModell};
 use crate::kern::{Art, Befehl, Geteilt, Steuerung};
+use crate::speicher::{self, Speicher};
 use crate::threads::sperren;
-use crate::{analyse, felder, konfig, litellm, netz, nutzung, system, zeit};
+use crate::{analyse, felder, konfig, litellm, netz, nutzung, startbefehl, system, zeit};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -279,21 +280,56 @@ fn durchreichen(mut leser: impl Read, mut aus: impl Write, kopf: &str) -> std::i
 fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Steuerung) -> Result<Value, Absage> {
     let b = comfy::einstellungen_laden();
     let id = ohne_vorsatz(felder::text(anfrage, "model"));
+    // Das Bildwerkzeug laeuft in llama-server selbst: den darf hier niemand beenden
+    let im_chat = felder::ja(anfrage, "im_chat");
+    let wahl = konfig::einstellungen_laden().bilder_chat_modell;
+    let id = if im_chat && b.bildmodelle.iter().any(|m| m.id == wahl) { wahl.as_str() } else { id };
     let passt = |m: &&BildModell| id.is_empty() || m.id == id || ohne_vorsatz(&litellm::name_bild(m)) == id;
     let m = b.bildmodelle.iter().find(passt).ok_or_else(|| (404, format!("Unbekanntes Bildmodell `{id}`.")))?;
     let auftrag = auftrag_lesen(anfrage, m)?;
 
     let _sperre = sperren(&GPU_SPERRE);
-    wechsel_vorbereiten(&format!("Bild mit {}", m.name), z)?;
-    if z.lesen().laeuft {
+    if im_chat {
+        platz_abwarten(z)?;
+    } else {
+        wechsel_vorbereiten(&format!("Bild mit {}", m.name), z)?;
+    }
+    if z.lesen().laeuft && !im_chat {
         z.log("Weiche: Sprachmodell wird für ein Bild entladen", Art::Info);
         let entladen = kern.ausfuehren(Befehl::Stopp, Duration::from_secs(60));
         entladen.map_err(|m| (503, format!("Sprachmodell lässt sich nicht entladen: {m}")))?;
     }
     *sperren(&LETZTES_BILD) = Some(Instant::now());
-    let daten = comfy::sicherstellen(&b, z).and_then(|()| comfy::rechnen(&b, m, &auftrag, z)).map_err(|e| (500, e))?;
+    let daten = comfy::sicherstellen(&b, z).and_then(|()| comfy::rechnen(&b, m, &auftrag, z)).map_err(|e| (500, e));
+    if im_chat {
+        comfy::freigeben(); // das Sprachmodell will gleich weiterreden
+    }
+    let daten = daten?;
     *sperren(&LETZTES_BILD) = Some(Instant::now());
     Ok(json!({"created": zeit::unixzeit().as_secs(), "data": daten}))
+}
+
+/// So viel Grafikspeicher braucht ein Bildmodell mit Text-Encoder und Rechenpuffer etwa
+pub const BILD_PLATZ_MIB: f64 = 10_000.0;
+
+/// Wartet, bis neben dem Chat genug Grafikspeicher frei ist: Das Sprachmodell schlaeft nach einer Pause von selbst ein.
+/// Ein Spiel wird nie verdraengt.
+fn platz_abwarten(z: &Geteilt) -> Result<(), Absage> {
+    let beginn = Instant::now();
+    loop {
+        let s = Speicher::jetzt();
+        if s.gpu_gesamt == 0.0 || s.gpu_frei >= BILD_PLATZ_MIB {
+            return Ok(());
+        }
+        if beginn.elapsed() > Duration::from_secs(startbefehl::SCHLAF_NACH_S + 45) {
+            let text =
+                "Auf der Grafikkarte sind nur {} GB frei, für ein Bild braucht es etwa {}. Läuft ein Spiel oder ein anderes Programm?";
+            let text = text.replacen("{}", &speicher::gb(s.gpu_frei), 1).replacen("{}", &speicher::gb(BILD_PLATZ_MIB), 1);
+            z.log(format!("Bild im Chat: {text}"), Art::Warn);
+            return Err((503, text));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Prompt, Groesse, Anzahl und Seed aus der Anfrage; was fehlt, kommt vom Bildmodell

@@ -8,6 +8,7 @@
 // Dienste und Schnittstellen
 mod api;
 mod arbeitsordner;
+mod bildwerkzeug;
 mod comfy;
 mod fenster;
 mod kern;

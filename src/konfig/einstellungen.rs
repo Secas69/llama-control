@@ -21,6 +21,10 @@ pub struct Einstellungen {
     pub entladen_nach_min: u32,
     /// llama-server mit Websuche starten; die Suchanfragen gehen an Exa
     pub websuche: bool,
+    /// Der Chat kann Bilder malen lassen (ComfyUI)
+    pub bilder_chat: bool,
+    /// id des Bildmodells dafuer; leer = das erste
+    pub bilder_chat_modell: String,
     /// Der Chat darf im Arbeitsordner lesen und schreiben, sonst nirgends
     pub agent: bool,
     /// eigener Haken: der Agent darf den Arbeitsordner verlassen und Befehle ausfuehren
@@ -50,6 +54,8 @@ impl Default for Einstellungen {
             auto_wechsel: true,
             entladen_nach_min: 30,
             websuche: false,
+            bilder_chat: false,
+            bilder_chat_modell: String::new(),
             agent: false,
             agent_verlassen: false,
             arbeitsordner: String::new(),

@@ -4,7 +4,7 @@ use super::App;
 use super::elemente::*;
 use super::hilfe;
 use super::ordner::Zweck;
-use crate::{konfig, system, weiche};
+use crate::{comfy, konfig, system, weiche};
 use eframe::egui;
 
 impl App {
@@ -24,6 +24,7 @@ impl App {
             }
             hilfe::info(ui, "Websuche im Chat");
         });
+        self.bilder_im_chat(ui);
         ui.horizontal(|ui| {
             let mut an = self.einst.agent;
             if schalter(ui, &mut an, "Agent-Modus").changed() {
@@ -64,6 +65,34 @@ impl App {
             hinweis(ui, "Mit der Websuche zusammen könnten Inhalte gelesener Dateien nach außen gelangen.");
         }
         hinweis(ui, "Der Chat fragt vor jedem Zugriff. Änderungen gelten ab dem nächsten Start des Modells.");
+    }
+
+    fn bilder_im_chat(&mut self, ui: &mut egui::Ui) {
+        let da = comfy::eingerichtet();
+        ui.horizontal(|ui| {
+            let mut an = self.einst.bilder_chat && da;
+            ui.add_enabled_ui(da, |ui| {
+                if schalter(ui, &mut an, "Bilder im Chat").changed() {
+                    self.einstellen(|e| e.bilder_chat = an);
+                }
+            });
+            hilfe::info(ui, "Bilder im Chat");
+            if !da {
+                hinweis(ui, "braucht ComfyUI");
+            }
+        });
+        if !da || !self.einst.bilder_chat {
+            return;
+        }
+        let modelle = comfy::einstellungen_laden().bildmodelle;
+        let wahl = self.einst.bilder_chat_modell.clone();
+        let Some(jetzt) = modelle.iter().find(|m| m.id == wahl).or(modelle.first()) else { return };
+        let (mut id, anzeige) = (jetzt.id.clone(), jetzt.name.clone());
+        zeile(ui, "Bildmodell", |ui| {
+            if klappliste(ui, "bilder_chat_modell", 320.0, &mut id, &anzeige, modelle.iter().map(|m| (m.id.clone(), m.name.clone()))) {
+                self.einstellen(|e| e.bilder_chat_modell = id);
+            }
+        });
     }
 
     fn modelle_verwalten(&mut self, ui: &mut egui::Ui) {
