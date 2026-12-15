@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// immer nur ein Wechsel zwischen Sprachmodell und ComfyUI zur selben Zeit
 static GPU_SPERRE: Mutex<()> = Mutex::new(());
-/// Ende des letzten Bildes; danach gibt ComfyUI seinen Grafikspeicher nach der Ruhezeit frei
+/// Ende des letzten Bildes, egal wer es angefordert hat; None, wenn ComfyUI seinen Grafikspeicher schon abgegeben hat
 static LETZTES_BILD: Mutex<Option<Instant>> = Mutex::new(None);
 /// Kopfzeile, mit der LiteLLM seine Verbrauchsmeldungen ausweist; der Schluessel gilt bis zum Programmende
 pub const MELDE_KOPF: &str = "x-llama-control";
@@ -91,21 +91,52 @@ pub fn ruhe() -> Option<MutexGuard<'static, ()>> {
     (ANTWORTEN.zahl() == 0).then_some(sperre)
 }
 
-/// Nach der Ruhezeit den Grafikspeicher zurueckholen, den ComfyUI seit dem letzten Bild der Weiche haelt
+/// Auch Bilder mitzaehlen, die jemand in ComfyUI selbst rechnet. true, solange es rechnet.
+fn comfy_beobachten() -> bool {
+    /// Nummer des letzten bekannten Auftrags
+    static GESEHEN: Mutex<Option<String>> = Mutex::new(None);
+    let beschaeftigt = comfy::beschaeftigt();
+    let Ok(letzter) = comfy::letzter_auftrag() else {
+        // ohne Auskunft lieber annehmen, dass es noch Modelle haelt
+        sperren(&LETZTES_BILD).get_or_insert_with(Instant::now);
+        return beschaeftigt;
+    };
+    let mut gesehen = sperren(&GESEHEN);
+    if beschaeftigt || (letzter.is_some() && *gesehen != letzter) {
+        *sperren(&LETZTES_BILD) = Some(Instant::now());
+        *gesehen = letzter;
+    }
+    beschaeftigt
+}
+
+/// Vor dem Start eines Sprachmodells: ComfyUI soll Platz machen, ausser es rechnet gerade
+pub fn comfy_raeumen(z: &Geteilt) {
+    if comfy_beobachten() || sperren(&LETZTES_BILD).take().is_none() {
+        return;
+    }
+    comfy::freigeben();
+    z.log("ComfyUI gibt für das Sprachmodell den Grafikspeicher frei", Art::Info);
+}
+
+/// Haelt ComfyUI noch Modelle, die ein Start wegraeumen wuerde?
+pub fn comfy_haelt_speicher() -> bool {
+    sperren(&LETZTES_BILD).is_some()
+}
+
+/// Nach der Ruhezeit den Grafikspeicher zurueckholen, den ComfyUI seit dem letzten Bild haelt
 fn comfy_ruhezeit(z: &Geteilt) {
+    if comfy_beobachten() {
+        return;
+    }
     let minuten = konfig::einstellungen_laden().entladen_nach_min as u64;
     let faellig = sperren(&LETZTES_BILD).is_some_and(|t| minuten > 0 && t.elapsed().as_secs() >= minuten * 60);
     if !faellig {
         return;
     }
     let Some(_ruhe) = ruhe() else { return };
-    // Bilder, die jemand in ComfyUI selbst rechnet, nicht stoeren
-    if comfy::beschaeftigt() {
-        return;
-    }
     *sperren(&LETZTES_BILD) = None;
     comfy::freigeben();
-    z.log(format!("ComfyUI gibt nach {minuten} Minuten ohne Bild den Grafikspeicher frei"), Art::Info);
+    z.log(format!("ComfyUI gibt den Grafikspeicher frei ({minuten} min ohne Bild)"), Art::Info);
 }
 
 /// Vor jedem Wechsel (mit gehaltener GPU-Sperre): erlaubt? Dann laufende Antworten zu Ende schreiben lassen.
@@ -222,7 +253,6 @@ fn sprachmodell_bereit(anfrage: &Value, z: &Geteilt, kern: &Steuerung) -> Result
     let jetzt = z.lesen();
     if !(jetzt.laeuft && jetzt.modell_id.as_deref() == Some(id)) {
         wechsel_vorbereiten(&format!("Laden von {}", modell.anzeige()), z)?;
-        comfy::freigeben();
         z.log(format!("Weiche: lade {id} für eine Anfrage"), Art::Info);
         let wechsel = Befehl::Wechsel { modell: id.to_string(), profil: None };
         kern.ausfuehren(wechsel, Duration::from_secs(120)).map_err(|m| (503, format!("Laden von `{id}` fehlgeschlagen: {m}")))?;
@@ -302,10 +332,11 @@ fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Steuerung) -> Result<Value
     *sperren(&LETZTES_BILD) = Some(Instant::now());
     let daten = comfy::sicherstellen(&b, z).and_then(|()| comfy::rechnen(&b, m, &auftrag, z)).map_err(|e| (500, e));
     if im_chat {
-        comfy::freigeben(); // das Sprachmodell will gleich weiterreden
+        comfy_raeumen(z); // das Sprachmodell will gleich weiterreden
+    } else {
+        *sperren(&LETZTES_BILD) = Some(Instant::now());
     }
     let daten = daten?;
-    *sperren(&LETZTES_BILD) = Some(Instant::now());
     Ok(json!({"created": zeit::unixzeit().as_secs(), "data": daten}))
 }
 

@@ -9,7 +9,7 @@ use crate::kern::{Befehl, Zustand};
 use crate::konfig::{self, Modell, Profil};
 use crate::plan::{Ampel, Modus, Plan};
 use crate::speicher::gb;
-use crate::{litellm, llamacpp, startbefehl};
+use crate::{litellm, llamacpp, startbefehl, weiche};
 use eframe::egui::{self, RichText};
 
 impl App {
@@ -87,7 +87,10 @@ impl App {
     /// Startet sofort, wenn es passt; sonst erst nachfragen und erklaeren
     fn starten_gefragt(&mut self, z: &Zustand) {
         match self.plan(z) {
-            Some(p) if p.ampel() == Ampel::Rot => self.dialog = Some(Dialog::PasstNicht { kontext: p.kontext_gpu }),
+            // was ComfyUI noch belegt, macht der Start selbst frei
+            Some(p) if p.ampel() == Ampel::Rot && !weiche::comfy_haelt_speicher() => {
+                self.dialog = Some(Dialog::PasstNicht { kontext: p.kontext_gpu })
+            }
             _ => self.starten(z),
         }
     }

@@ -37,6 +37,16 @@ pub fn beschaeftigt() -> bool {
     ["queue_running", "queue_pending"].iter().any(|k| !felder::liste(&schlange, k).is_empty())
 }
 
+/// Nummer des zuletzt fertigen Auftrags; Err, wenn ComfyUI laeuft, aber gerade keine Auskunft gibt
+pub fn letzter_auftrag() -> Result<Option<String>, ()> {
+    let url = einstellungen_laden().comfy_url;
+    match netz::json(netz::agent_lokal(Duration::from_secs(3)).get(&format!("{url}/history?max_items=1")).call()) {
+        Ok(verlauf) => Ok(verlauf.as_object().and_then(|v| v.keys().next().cloned())),
+        Err(_) if erreichbar(&url) => Err(()),
+        Err(_) => Ok(None),
+    }
+}
+
 /// ComfyUI soll seinen Grafikspeicher abgeben (Modelle entladen); laeuft es nicht, passiert nichts.
 pub fn freigeben() {
     let url = einstellungen_laden().comfy_url;

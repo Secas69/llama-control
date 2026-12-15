@@ -269,6 +269,9 @@ impl Kern {
         let server = llamacpp::server_finden().ok_or_else(|| format!("llama-server.exe nicht gefunden unter {}.", ordner.display()))?;
         // jedes Mal frisch lesen (unter 0,1 s), damit geaenderte Dateien sofort gelten
         let analyse = Analyse::lesen(&modell).map_err(|e| format!("Modell nicht lesbar: {e}"))?;
+        if profil.modus != "cpu" {
+            weiche::comfy_raeumen(&self.z);
+        }
         let plan = plan::planen(&modell, &analyse, &profil, plan::messungen_laden().get(modell_id), &Speicher::jetzt());
         let argumente = startbefehl::bauen(&modell, &analyse, &profil, &plan, &konfig::einstellungen_laden());
         let text = startbefehl::als_text(&server, &argumente);

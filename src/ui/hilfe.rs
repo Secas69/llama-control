@@ -141,7 +141,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Entladen nach",
-        "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei.",
+        "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei. Dasselbe gilt für ComfyUI nach dem letzten Bild, auch wenn du es dort selbst gerechnet hast; ComfyUI läuft dabei weiter.",
         "30 Minuten.",
     ),
     // ---- LiteLLM
