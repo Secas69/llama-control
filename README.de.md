@@ -230,7 +230,7 @@ Vor dem Packen laufen `cargo test` und `LlamaControl.exe --plan` als Selbsttest.
 - llama.cpp hält sonst bis zu **8 GB Prompt-Cache im RAM** (`--cache-ram`, Standard 8192). Profilwert jetzt 2048.
 - `--moe-cache-cpu-share 0.90` aus dem Reddit-Post gilt für einen kleinen Cache. Fasst der Cache fast alle
   Experten, setzt die Steuerung 0.
-- Qwen4-Gewichte sind 19,1 GiB (GGUF), nicht 16,5 wie in `qwen4.ps1` angenommen; deshalb Reserve 0,5 GB statt 1,6.
+- Qwen4-Gewichte sind 19,1 GiB (GGUF), nicht 16,5 wie zuerst angenommen; deshalb genügen 0,5 GB Reserve.
 - „privat 26 GB“ im Task-Manager bei llama-server ist die Speicherzusage für die GPU-Belegung, kein RAM.
 
 ## Lizenz

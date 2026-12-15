@@ -4,7 +4,10 @@
 *.alt
 build.log
 
-# Laufzeitdaten dieses Rechners
+# Laufzeitdaten und Einstellungen dieses Rechners
+modelle.json
+bilder.json
+/profile/
 /logs
 /updates
 einstellungen.json

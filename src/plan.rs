@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Treiber, Fragmentierung, CUDA-Graphs. Qwen4 am 05.12. real ~21,6 GB = Gewichte 19,1 + KV + Puffer + Bild;
-/// die 1,6 GB aus qwen4.ps1 glichen nur zu klein angesetzte Gewichte aus.
+/// Treiber, Fragmentierung, CUDA-Graphs. Qwen4 am 05.12. real ~21,6 GB = Gewichte 19,1 + KV + Puffer + Bild.
 const RESERVE_MIB: f64 = 512.0;
 /// kleiner wird der Experten-Cache nie angelegt
 const CACHE_MINDESTENS_MIB: f64 = 2000.0;
