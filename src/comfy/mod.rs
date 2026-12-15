@@ -40,7 +40,7 @@ pub struct BildModell {
     /// Name in LiteLLM/OpenCode; leer = bild/<id>
     pub litellm_name: String,
     pub name: String,
-    /// bestimmt den Rechenweg; fehlt sie in alten Dateien, ist es FLUX 2/3
+    /// bestimmt den Rechenweg; fehlt sie in alten Dateien, ist es FLUX 3
     pub art: Familie,
     /// bei SDXL der Checkpoint, der alles enthaelt
     pub unet: String,

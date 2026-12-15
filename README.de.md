@@ -97,7 +97,7 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
   Der Schalter „Bei Anfragen laden“ (Reiter Modelle unten links, Infobereich, `POST 8099/auto_laden?an=0`)
   schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
-  Bildmodelle stehen in `bilder.json`; „Bildmodelle suchen“ findet SDXL, FLUX 1, FLUX 2/3 und Qwen-Image 2.1 im ComfyUI-Modellordner (am Inhalt der
+  Bildmodelle stehen in `bilder.json`; „Bildmodelle suchen“ findet SDXL, FLUX 1, FLUX 2 Klein, FLUX 3 und Qwen-Image 2.1 im ComfyUI-Modellordner (am Inhalt der
   Datei erkannt, nur mit allen Zusatzdateien; LoRA und Vorspann je Eintrag möglich).
 - **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
   Abweichungen in `modelle.json` mit `"werkzeuge": false` bzw. `"denken": false`.

@@ -57,6 +57,19 @@ pub fn arbeitsablauf(m: &BildModell, a: &Auftrag) -> Value {
             );
             wf["9"]["inputs"]["model"] = json!(["2", 0]);
         }
+        Familie::Flux2 => {
+            // FLUX 2 hat seinen eigenen Schrittplan, deshalb die zerlegte Fassung von KSampler
+            wf["3"] = encoder();
+            wf["8"]["class_type"] = "EmptyFlux2LatentImage".into();
+            wf["12"] = knoten("RandomNoise", json!({"noise_seed": a.seed}));
+            wf["13"] = knoten("KSamplerSelect", json!({"sampler_name": m.sampler}));
+            wf["14"] = knoten("Flux2Scheduler", json!({"steps": m.schritte, "width": a.breite, "height": a.hoehe}));
+            wf["15"] = knoten("CFGGuider", json!({"model": modell, "positive": ["5", 0], "negative": ["6", 0], "cfg": m.cfg}));
+            wf["9"] = knoten(
+                "SamplerCustomAdvanced",
+                json!({"noise": ["12", 0], "guider": ["15", 0], "sampler": ["13", 0], "sigmas": ["14", 0], "latent_image": ["8", 0]}),
+            );
+        }
         Familie::Flux1 => {
             wf["3"] = knoten("DualCLIPLoader", json!({"clip_name1": m.clip, "clip_name2": m.clip2, "type": "flux"}));
             wf["7"] = knoten("FluxGuidance", json!({"conditioning": ["5", 0], "guidance": 3.5}));
@@ -149,7 +162,7 @@ mod tests {
     #[test]
     fn rechenwege_sind_vollstaendig() {
         let a = Auftrag { prompt: "x".into(), breite: 512, hoehe: 768, anzahl: 1, seed: 1 };
-        for art in [Familie::Flux3, Familie::Flux1, Familie::Sdxl, Familie::Qwen21] {
+        for art in [Familie::Flux3, Familie::Flux2, Familie::Flux1, Familie::Sdxl, Familie::Qwen21] {
             for lora in ["", "stil.safetensors"] {
                 let m = BildModell { art, unet: "m.gguf".into(), lora: lora.into(), ..Default::default() };
                 let wf = arbeitsablauf(&m, &a);

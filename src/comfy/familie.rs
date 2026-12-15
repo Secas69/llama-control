@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Familie {
-    /// auch FLUX 2
     #[default]
     Flux3,
+    /// nur Klein; die grosse Fassung braucht einen anderen Text-Encoder
+    Flux2,
     Flux1,
     /// SDXL und alles, was darauf aufbaut (Pony, Illustrious, Animagine …); eine Datei enthaelt alles
     Sdxl,
@@ -24,7 +25,8 @@ pub enum Familie {
 impl Familie {
     pub fn name(self) -> &'static str {
         match self {
-            Familie::Flux3 => "FLUX 2/3",
+            Familie::Flux3 => "FLUX 3",
+            Familie::Flux2 => "FLUX 2",
             Familie::Flux1 => "FLUX 1",
             Familie::Sdxl => "SDXL",
             Familie::Qwen21 => "Qwen-Image 2.1",
@@ -40,7 +42,8 @@ impl Familie {
             match n {
                 _ if n.starts_with("conditioner.embedders.1.") => Some(Familie::Sdxl),
                 _ if n.starts_with("content_mode_blocks.") => Some(Familie::Flux3),
-                // FLUX 2 hat diese Schicht nur einmal fuer alle Bloecke
+                // was FLUX 1 je Block hat, hat FLUX 2 nur einmal fuer alle
+                _ if n.starts_with("double_stream_modulation_img.") => Some(Familie::Flux2),
                 _ if n.starts_with("double_blocks.0.img_mod.") => Some(Familie::Flux1),
                 _ if qwen == (true, true) => Some(Familie::Qwen21),
                 _ => None,
@@ -226,6 +229,22 @@ fn eintrag(familie: Familie, datei: &str, d: &Modelldateien) -> Result<BildModel
             m.clip_typ = "qwen_image".into();
             m.schritte = 25;
         }
+        Familie::Flux2 => {
+            // Der Text-Encoder muss zur Groesse passen; ComfyUI nimmt auch die Fassung, die Bilder versteht (VL)
+            let groesse = match () {
+                _ if klein.contains("9b") => "8b",
+                _ if klein.contains("4b") => "4b",
+                _ => return Err("die Angabe 4B oder 9B im Dateinamen; nur FLUX 2 Klein wird unterstützt".into()),
+            };
+            let passt = |n: &&String| {
+                let n = n.to_lowercase().replace('_', "");
+                n.contains(&format!("qwen3{groesse}")) || n.contains(&format!("qwen3vl{groesse}"))
+            };
+            m.clip = d.clip.iter().find(passt).cloned().ok_or(format!("der Text-Encoder qwen_3_{groesse}"))?;
+            m.vae = suchen(&d.vae, &["flux2-vae"], "die VAE flux2-vae")?;
+            m.clip_typ = "flux2".into();
+            (m.schritte, m.cfg) = if klein.contains("base") { (20, 5.0) } else { (4, 1.0) };
+        }
         Familie::Flux3 => {
             m.clip = suchen(&d.clip, &["qwen3vl_4b"], "der Text-Encoder qwen3vl_4b")?;
             m.vae = suchen(&d.vae, &["flux2-vae"], "die VAE flux2-vae")?;
@@ -245,7 +264,7 @@ mod tests {
         let f = |namen: &[&str]| Familie::aus_tensoren(namen.iter().copied());
         assert_eq!(f(&["model.diffusion_model.input_blocks.0.0.weight", "conditioner.embedders.1.model.x"]), Some(Familie::Sdxl));
         assert_eq!(f(&["model.diffusion_model.double_blocks.0.img_mod.lin.weight"]), Some(Familie::Flux1));
-        assert_eq!(f(&["double_stream_modulation_img.lin.weight", "double_blocks.0.img_attn.qkv.weight"]), None, "FLUX 2 als GGUF");
+        assert_eq!(f(&["double_stream_modulation_img.lin.weight", "double_blocks.0.img_attn.qkv.weight"]), Some(Familie::Flux2));
         assert_eq!(f(&["content_mode_blocks.image.0.x"]), Some(Familie::Flux3));
         assert_eq!(f(&["modulation.linear.weight", "transformer_blocks.0.attn.to_q.weight"]), Some(Familie::Qwen21));
         assert_eq!(f(&["transformer_blocks.0.img_mod.1.weight"]), None, "aelteres Qwen-Image");
@@ -273,6 +292,14 @@ mod tests {
         assert_eq!(neu, [("pony-xl-2", Familie::Sdxl, ""), ("flux1-dev", Familie::Flux1, "ae.safetensors")]);
         assert!(fund.neu[0].vorspann.starts_with("score_9"));
         assert_eq!(fund.unvollstaendig, [("qwen.safetensors".to_string(), "der Text-Encoder qwen3vl_8b".to_string())]);
+        // FLUX 2 nimmt den Encoder seiner Groesse
+        d.unet = l(&["flux-2-klein-9b-Q4.gguf", "flux-2-klein-base-4b.safetensors"]);
+        d.clip = l(&["qwen3vl_4b_int8.safetensors", "qwen_3_8b.safetensors"]);
+        d.vae = l(&["flux2-vae.safetensors"]);
+        let fund = finden(&d, &da, |_, n| Some(if n.starts_with("flux-2") { Familie::Flux2 } else { Familie::Sdxl }));
+        let zwei: Vec<_> = fund.neu.iter().filter(|m| m.art == Familie::Flux2).map(|m| (m.clip.as_str(), m.schritte)).collect();
+        assert_eq!(zwei, [("qwen_3_8b.safetensors", 4), ("qwen3vl_4b_int8.safetensors", 20)]);
+        d.unet = l(&["flux1-dev.gguf"]);
         d.gguf = false;
         assert!(finden(&d, &da, familie).unvollstaendig.iter().any(|(n, _)| n == "flux1-dev.gguf"));
     }
