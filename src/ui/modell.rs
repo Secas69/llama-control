@@ -11,10 +11,7 @@ use eframe::egui::{self, RichText};
 impl App {
     pub(super) fn mitte(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
         let Some(modell) = self.modell().cloned() else {
-            karte(ui, |ui| {
-                titel(ui, "Noch keine Modelle");
-                ui.label("Mit „Modelle suchen“ links nimmst du GGUF-Dateien in die Liste auf.");
-            });
+            self.einrichtung_offen = true;
             return;
         };
         if self.modell_kopf(ui, &modell, zustand) {
@@ -59,7 +56,7 @@ impl App {
         let mut neu = false;
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
-            let platz = if anderes { 330.0 } else { 300.0 };
+            let platz = if dieses { 480.0 } else { 330.0 };
             let breite = (ui.available_width() - platz).max(200.0);
             ui.allocate_ui(egui::vec2(breite, 36.0), |ui| {
                 ui.add(egui::Label::new(RichText::new(modell.anzeige()).heading()).truncate());
@@ -68,6 +65,10 @@ impl App {
                 let profil = || Some(self.profil.clone());
                 let id = || modell.id.clone();
                 if dieses {
+                    let hilfe = "Öffnet das Chatfenster, das llama.cpp mitbringt. Alles bleibt auf deinem PC.";
+                    if zustand.bereit && hauptknopf(ui, true, symbol::CHAT, "Im Browser chatten").on_hover_text(hilfe).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://127.0.0.1:{}", zustand.port)));
+                    }
                     if knopf(ui, true, Some(symbol::STOPP), "Stopp").clicked() {
                         let _ = self.kern.send(Befehl::Stopp { antwort: None });
                     }
@@ -76,13 +77,13 @@ impl App {
                     }
                 } else if anderes {
                     if hauptknopf(ui, true, symbol::START, "Zu diesem wechseln").clicked() {
-                        let _ = self.kern.send(Befehl::Wechsel { modell: id(), profil: profil(), antwort: None });
+                        self.starten_gefragt(Befehl::Wechsel { modell: id(), profil: profil(), antwort: None }, zustand);
                     }
                     if knopf(ui, true, Some(symbol::STOPP), "Stopp").on_hover_text("hält das laufende Modell an").clicked() {
                         let _ = self.kern.send(Befehl::Stopp { antwort: None });
                     }
                 } else if hauptknopf(ui, true, symbol::START, "Starten").clicked() {
-                    let _ = self.kern.send(Befehl::Start { modell: id(), profil: profil(), antwort: None });
+                    self.starten_gefragt(Befehl::Start { modell: id(), profil: profil(), antwort: None }, zustand);
                 }
                 neu = symbolknopf(ui, true, symbol::NEU_LADEN, "Modelle, Messwerte und Profile neu von der Platte lesen").clicked();
             });
@@ -108,6 +109,16 @@ impl App {
         neu
     }
 
+    /// Startet sofort, wenn es passt; sonst erst nachfragen und erklaeren
+    fn starten_gefragt(&mut self, befehl: Befehl, zustand: &Zustand) {
+        match self.plan_fuer(zustand).map(|(p, _)| (p.ampel(), p.kontext_gpu)) {
+            Some((Ampel::Rot, kontext)) => self.startfrage = Some((befehl, kontext)),
+            _ => {
+                let _ = self.kern.send(befehl);
+            }
+        }
+    }
+
     /// Was die GGUF ueber das Modell sagt
     fn merkmale(&self, ui: &mut egui::Ui, modell: &Modell) {
         match self.analysen.get(&modell.id) {
@@ -121,21 +132,28 @@ impl App {
                 meldung(ui, Ton::Fehler, format!("Modell nicht lesbar: {e}"));
             }
             Some(Ok((a, _))) => marken(ui, |ui| {
-                marke(ui, &a.architektur).on_hover_text(&modell.datei);
+                marke(ui, &a.architektur).on_hover_text(format!("Bauart des Modells\n{}", modell.datei));
                 if !a.haupt_typ.is_empty() {
-                    marke(ui, &a.haupt_typ).on_hover_text("Quantisierung");
+                    marke(ui, &a.haupt_typ).on_hover_text(
+                        "Quantisierung: wie stark das Modell verkleinert wurde. Kleinere Zahlen (Q3, Q4) sparen Platz, größere (Q6, Q8) sind genauer. \
+                         Q4 bis Q5 ist ein guter Mittelweg.",
+                    );
                 }
-                marke(ui, &format!("Gewichte {} GB", system::gb(a.gewichte_mib())));
+                marke(ui, &format!("Gewichte {} GB", system::gb(a.gewichte_mib())))
+                    .on_hover_text("Größe des Modells. Am schnellsten ist es, wenn alles in den Grafikspeicher passt.");
                 if a.ist_moe() {
-                    marke(ui, &format!("davon Experten {} GB", system::gb(a.experten_mib)))
-                        .on_hover_text("Mixture of Experts: Experten können in den RAM ausgelagert werden");
+                    marke(ui, &format!("davon Experten {} GB", system::gb(a.experten_mib))).on_hover_text(
+                        "Das Modell besteht aus vielen Spezialisten, von denen je Wort nur wenige rechnen (Mixture of Experts). \
+                             Deshalb ist es schnell und kann zum Teil im Arbeitsspeicher liegen.",
+                    );
                 }
                 if a.ple_mib > 0.0 {
                     marke(ui, &format!("Engram {} {} GB", a.ple_typ, system::gb(a.ple_mib)))
                         .on_hover_text("n-Gramm-Tabelle, braucht keinen Grafikspeicher");
                 }
                 if a.kontext_max > 0 {
-                    marke(ui, &format!("Kontext bis {}K", a.kontext_max / 1024));
+                    marke(ui, &format!("Kontext bis {}K", a.kontext_max / 1024))
+                        .on_hover_text("So viel Text kann das Modell höchstens im Blick behalten. Mehr Kontext braucht mehr Speicher.");
                 }
             }),
         }
@@ -145,6 +163,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Profil").weak());
+            super::hilfe::info(ui, "Profil");
             let mut wahl = None;
             egui::ComboBox::from_id_salt("profil").selected_text(&self.profil.name).width(180.0).show_ui(ui, |ui| {
                 for n in &self.profile {

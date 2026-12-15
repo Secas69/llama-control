@@ -34,6 +34,9 @@ const SCHRITTE: &[(&str, Ansicht, usize, bool, bool)] = &[
     ("9_comfy_uebersicht", Ansicht::Dienst(Dienst::ComfyUI), 0, false, true),
     ("10_comfy_bildmodelle", Ansicht::Dienst(Dienst::ComfyUI), 1, false, true),
     ("12_anderes_modell", Ansicht::Modelle, 2, true, true),
+    ("16_startfrage", Ansicht::Modelle, 3, false, true),
+    ("17_klick_info_profil", Ansicht::Modelle, 0, false, true),
+    ("18_klick_klappkarte", Ansicht::Modelle, 0, false, true),
     ("13_protokoll", Ansicht::Dienst(Dienst::LiteLLM), 5, false, true),
     ("11_litellm_modelle_hell", Ansicht::Dienst(Dienst::LiteLLM), 1, false, false),
 ];
@@ -77,11 +80,30 @@ impl Bilderlauf {
     }
 }
 
+/// Echte Mausklicks fuer einzelne Bilder, mit geschlossener Einfuehrung
+const KLICKS: &[(&str, f32, f32)] = &[("17_klick_info_profil", 368.0, 176.0), ("18_klick_klappkarte", 600.0, 503.0)];
+
 impl App {
+    /// Klick des laufenden Bilds einspeisen: hinzeigen, druecken, loslassen
+    pub(super) fn klick_einspeisen(&self, eingabe: &mut egui::RawInput) {
+        let Some(b) = &self.bilder else { return };
+        let Some(&(_, x, y)) = SCHRITTE.get(b.schritt).and_then(|s| KLICKS.iter().find(|k| k.0 == s.0)) else { return };
+        let pos = egui::pos2(x, y);
+        let taste =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        match b.bilder {
+            2 => eingabe.events.push(egui::Event::PointerMoved(pos)),
+            3 => eingabe.events.push(taste(true)),
+            4 => eingabe.events.push(taste(false)),
+            _ => {}
+        }
+    }
+
     /// Am Anfang jedes Bildes: naechste Ansicht einstellen, nach ein paar Bildern aufnehmen
     pub(super) fn bilderlauf(&mut self, ctx: &egui::Context) {
         let Some(b) = self.bilder.as_mut() else { return };
         ctx.request_repaint();
+        // mit leerem Datenordner (LLAMA_CONTROL_DATEN) nur die Ansichten eines neuen PCs
         // GGUF-Koepfe, Modelllisten und Versionen brauchen einen Moment
         if b.beginn.elapsed() < Duration::from_secs(12) {
             return;
@@ -104,6 +126,10 @@ impl App {
             });
         }
         if b.bilder == 1 {
+            // BILDER_OHNE_HILFE: wie nach „Verstanden“
+            if std::env::var_os("BILDER_OHNE_HILFE").is_some() || name.contains("klick") {
+                self.einst.hilfe_gelesen = super::hilfe::EINFUEHRUNGEN.iter().map(|e| e.0.to_string()).collect();
+            }
             self.ansicht = ansicht;
             self.dienste.reiter_waehlen(ansicht, reiter);
             if ansicht == Ansicht::Modelle {
@@ -114,6 +140,7 @@ impl App {
             } else {
                 self.protokoll_offen = false;
             }
+            self.startfrage = (name == "16_startfrage").then_some((crate::kern::Befehl::Ende, 24_576));
             super::stil(ctx, dunkel);
             let z: &Geteilt = &self.z;
             *z.lock().unwrap() = beispiel(laeuft);

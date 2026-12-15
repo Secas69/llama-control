@@ -1,11 +1,43 @@
-//! Dialogfenster: neues Profil, Profil loeschen, Bibliothek.
+//! Dialogfenster: neues Profil, Profil loeschen.
 
 use super::App;
-use crate::konfig::{self, Modell};
+use super::elemente::*;
+use crate::konfig;
 use eframe::egui;
 
 impl App {
     pub(super) fn dialoge(&mut self, ctx: &egui::Context) {
+        // Modell passt nicht: erklaeren, bevor der PC lahmt
+        if let Some((befehl, kontext)) = self.startfrage.take() {
+            let rahmen = egui::Frame::popup(&ctx.global_style()).inner_margin(20).corner_radius(12);
+            let mut entschieden = false;
+            let mut starten = false;
+            let antwort = egui::Modal::new(egui::Id::unique("startfrage")).frame(rahmen).show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                titel_einfach(ui, "Das Modell passt nicht in den freien Grafikspeicher");
+                ui.label("Es startet dann meistens gar nicht, oder es wird sehr langsam und bremst den ganzen PC. Das kannst du tun:");
+                if kontext >= 2048 {
+                    ui.label(format!("• Den Kontext auf höchstens {}K stellen", kontext / 1024));
+                }
+                ui.label("• Spiele und andere Programme schließen, die die Grafikkarte benutzen");
+                ui.label("• Ein kleineres Modell nehmen, oder dasselbe in einer kleineren Fassung (Q4 statt Q6)");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if kontext >= 2048 && hauptknopf(ui, true, symbol::HAKEN, &format!("Kontext auf {}K stellen", kontext / 1024)).clicked()
+                    {
+                        self.profil.kontext = kontext;
+                        entschieden = true;
+                    }
+                    starten = knopf(ui, true, None, "Trotzdem starten").clicked();
+                    entschieden |= knopf(ui, true, None, "Abbrechen").clicked();
+                });
+            });
+            if starten {
+                let _ = self.kern.send(befehl);
+            } else if !entschieden && !antwort.should_close() {
+                self.startfrage = Some((befehl, kontext));
+            }
+        }
         // Neues Profil
         if let Some(mut name) = self.neu_name.take() {
             let mut offen = true;
@@ -54,37 +86,6 @@ impl App {
                 self.loeschen_frage = false;
             } else {
                 self.loeschen_frage = offen;
-            }
-        }
-        // Bibliothek
-        if let Some(mut funde) = self.bibliothek.take() {
-            let mut offen = true;
-            let mut uebernehmen = false;
-            egui::Window::new("Bibliothek").collapsible(false).default_width(640.0).open(&mut offen).show(ctx, |ui| {
-                if funde.is_empty() {
-                    ui.label(format!("Keine neuen GGUF-Dateien unter {}.", konfig::modell_ordner().display()));
-                    return;
-                }
-                ui.label("Neue GGUF-Dateien – anhaken, was in die Liste soll:");
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for (p, an) in funde.iter_mut() {
-                        ui.checkbox(an, p.to_string_lossy());
-                    }
-                });
-                if ui.button("Übernehmen").clicked() {
-                    uebernehmen = true;
-                }
-            });
-            if uebernehmen {
-                let neu: Vec<Modell> = funde.iter().filter(|(_, an)| *an).map(|(p, _)| konfig::modell_aus_datei(p)).collect();
-                let n = neu.len();
-                self.daten.modelle.extend(neu);
-                match konfig::modelle_speichern(&self.daten) {
-                    Ok(()) => self.melden(format!("{n} Modell(e) in modelle.json übernommen.")),
-                    Err(e) => self.melden(format!("modelle.json nicht geschrieben: {e}")),
-                }
-            } else if offen {
-                self.bibliothek = Some(funde);
             }
         }
     }

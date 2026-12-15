@@ -9,6 +9,7 @@ mod comfy;
 mod gguf;
 mod kern;
 mod konfig;
+mod laden;
 mod litellm;
 mod mcp;
 mod netz;
@@ -19,6 +20,7 @@ mod system;
 mod tray;
 mod ui;
 mod updater;
+mod vorgang;
 mod weiche;
 
 use eframe::egui;
@@ -114,11 +116,20 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     #[cfg(debug_assertions)]
+    if let Some(i) = argv.iter().position(|a| a == "--einrichten") {
+        einrichten_testen(&argv[i + 1..]);
+        return Ok(());
+    }
+    #[cfg(debug_assertions)]
     if let Some(i) = argv.iter().position(|a| a == "--bilder") {
         return bilder_rendern(&argv[i + 1], argv.get(i + 2).map_or("1200x780", String::as_str));
     }
     // nur eine Instanz: eine zweite holt das Fenster der ersten nach vorn
-    let name = system::breit("Local\\LlamaControl");
+    #[cfg(debug_assertions)]
+    let name = if std::env::var_os("LLAMA_CONTROL_DATEN").is_some() { "Local\\LlamaControlTest" } else { "Local\\LlamaControl" };
+    #[cfg(not(debug_assertions))]
+    let name = "Local\\LlamaControl";
+    let name = system::breit(name);
     unsafe {
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -222,4 +233,43 @@ fn bilder_rendern(ordner: &str, groesse: &str) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Die Schritte der Einrichtung ohne Fenster ausfuehren: `--einrichten llama | modelle <Ordner> | litellm | comfy <Ordner> |
+/// entpacken <7z> <Ziel>`; mit LLAMA_CONTROL_DATEN in einem Testordner
+#[cfg(debug_assertions)]
+fn einrichten_testen(a: &[String]) {
+    let z: kern::Geteilt = Arc::new(Mutex::new(Default::default()));
+    let v = vorgang::Vorgang::default();
+    let pfad = |i: usize| std::path::PathBuf::from(a.get(i).cloned().unwrap_or_default());
+    let r = v.ausfuehren("Start", |v| match a[0].as_str() {
+        "llama" => {
+            let n = updater::neueste_version()?.ok_or("kein Paket")?;
+            println!("{} {} {:?}", n.build, n.variante, n.pakete.iter().map(|p| &p.name).collect::<Vec<_>>());
+            updater::installieren(&updater::herunterladen(&n, v)?)?;
+            Ok(format!("{:?}", updater::lokaler_build()))
+        }
+        "modelle" => {
+            konfig::ordner_setzen(|e| e.modell_ordner = a[1].clone());
+            let mut d = konfig::modelle_laden();
+            for p in konfig::bibliothek_durchsuchen(&d.modelle) {
+                let m = konfig::modell_aus_datei(&p, &d.modelle);
+                println!("{:60} {:>7} Bildteil {}", m.id, m.kontext, m.mmproj.is_some());
+                d.modelle.push(m);
+            }
+            konfig::modelle_speichern(&d)?;
+            Ok(d.modelle.len().to_string())
+        }
+        "litellm" => litellm::einrichten(v, &z),
+        "comfy" => comfy::uebernehmen(&pfad(1)),
+        "entpacken" => {
+            laden::siebenz_entpacken(&pfad(1), &pfad(2), &|g, t| v.fortschritt(g, t)).map(|()| format!("{:?}", v.stand().fortschritt))
+        }
+        x => Err(format!("unbekannt: {x}")),
+    });
+    println!("{r:?}");
+    for (t, _) in &z.lock().unwrap().protokoll {
+        println!("  {t}");
+    }
+    litellm::stoppen();
 }

@@ -8,6 +8,7 @@
 
 use crate::plan::Teil;
 use crate::system;
+use crate::vorgang::Vorgang;
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Stroke, Vec2};
 
 // ---------------------------------------------------------------- Farben
@@ -111,6 +112,7 @@ pub mod symbol {
     pub const STOPP: &str = "\u{E71A}";
     pub const NEU_LADEN: &str = "\u{E72C}";
     pub const ORDNER: &str = "\u{E8B7}";
+    pub const ORDNER_OEFFNEN: &str = "\u{E838}";
     pub const PLUS: &str = "\u{E710}";
     pub const PAPIERKORB: &str = "\u{E74D}";
     pub const SONNE: &str = "\u{E706}";
@@ -120,6 +122,10 @@ pub mod symbol {
     pub const HERUNTERLADEN: &str = "\u{E896}";
     pub const SUCHEN: &str = "\u{E721}";
     pub const SPEICHERN: &str = "\u{E74E}";
+    pub const HAKEN: &str = "\u{E73E}";
+    pub const INFO: &str = "\u{E946}";
+    pub const HILFE: &str = "\u{E897}";
+    pub const CHAT: &str = "\u{E8BD}";
 }
 
 /// Schriften von Windows laden; fehlt eine, bleibt die eingebaute von egui
@@ -211,8 +217,23 @@ pub fn fett(text: impl Into<String>) -> RichText {
     RichText::new(text).family(halbfett())
 }
 
-/// Ueberschrift einer Karte oder eines Abschnitts
-pub fn titel(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
+/// Ueberschrift einer Karte oder eines Abschnitts; mit Info-Symbol, wenn es eine Erklaerung gibt
+pub fn titel(ui: &mut egui::Ui, text: impl Into<String>) {
+    let text = text.into();
+    if super::hilfe::erklaerung(&text).is_none() || !super::hilfe::hilfe_an(ui) {
+        titel_einfach(ui, text);
+        return;
+    }
+    let inhalt = |ui: &mut egui::Ui| {
+        titel_einfach(ui, text.as_str());
+        super::hilfe::info(ui, &text);
+    };
+    // in einer laufenden Zeile nicht noch eine anfangen
+    if ui.layout().is_horizontal() { inhalt(ui) } else { ui.horizontal(inhalt).inner }
+}
+
+/// Ueberschrift ohne Info-Symbol
+pub fn titel_einfach(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     ui.label(fett(text).size(17.0))
 }
 
@@ -270,10 +291,12 @@ pub fn klappkarte(ui: &mut egui::Ui, name: &str, kurz: &str, offen: bool, inhalt
     karte(ui, |ui| {
         let id = ui.make_persistent_id(("klappkarte", name));
         let mut auf = ui.data_mut(|d| *d.get_persisted_mut_or(id, offen));
+        let mut symbol_rect = None;
         let kopf = ui
             .horizontal(|ui| {
                 ui.label(icon(if auf { symbol::HOCH } else { symbol::RUNTER }).size(12.0).weak());
-                titel(ui, name);
+                titel_einfach(ui, name);
+                symbol_rect = super::hilfe::info(ui, name).map(|r| r.rect);
                 if !auf {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(kurz).small().weak()).truncate());
@@ -281,7 +304,14 @@ pub fn klappkarte(ui: &mut egui::Ui, name: &str, kurz: &str, offen: bool, inhalt
                 ui.allocate_space(Vec2::new(ui.available_width(), 1.0));
             })
             .response;
-        let r = ui.interact(kopf.rect, id.with("kopf"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        // das Info-Symbol hat seinen eigenen Klick
+        let maus = ui.input(|i| i.pointer.interact_pos());
+        let auf_symbol = symbol_rect.zip(maus).is_some_and(|(r, m)| r.contains(m));
+        let gespuer = if auf_symbol { egui::Sense::hover() } else { egui::Sense::click() };
+        let mut r = ui.interact(kopf.rect, id.with("kopf"), gespuer);
+        if !auf_symbol {
+            r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
         if r.clicked() {
             auf = !auf;
             ui.data_mut(|d| d.insert_persisted(id, auf));
@@ -295,16 +325,68 @@ pub fn klappkarte(ui: &mut egui::Ui, name: &str, kurz: &str, offen: bool, inhalt
 
 /// Beschriftung links, Bedienelemente rechts; alle Zeilen eines Formulars fluchten
 pub fn zeile<R>(ui: &mut egui::Ui, name: &str, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    const SPALTE: f32 = 200.0;
+    const SPALTE: f32 = 224.0;
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(Vec2::new(SPALTE, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(SPALTE);
             ui.set_max_width(SPALTE);
-            ui.add(egui::Label::new(RichText::new(name).weak()).truncate());
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new(name).weak());
+            super::hilfe::info(ui, name);
         });
         inhalt(ui)
     })
     .inner
+}
+
+/// Laufende Arbeit mit Fortschritt oder das Ergebnis der letzten; zeigt nichts, wenn es nichts gibt
+pub fn vorgang_zeile(ui: &mut egui::Ui, v: &Vorgang) {
+    let s = v.stand();
+    if let Some(a) = &s.arbeit {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(a);
+            if let Some((g, t)) = s.fortschritt.filter(|f| f.1 > 0) {
+                hinweis(ui, format!("{} von {} MB", g / 1_048_576, t / 1_048_576));
+            }
+        });
+        if let Some((g, t)) = s.fortschritt.filter(|f| f.1 > 0) {
+            let breite = ui.available_width().min(560.0);
+            ui.add(egui::ProgressBar::new((g as f64 / t as f64) as f32).desired_width(breite).desired_height(6.0).corner_radius(3));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    match &s.ergebnis {
+        Some(Ok(m)) if !m.is_empty() => {
+            meldung(ui, Ton::Gut, m);
+        }
+        Some(Err(m)) => {
+            meldung(ui, Ton::Fehler, m);
+        }
+        _ => {}
+    }
+}
+
+/// Dasselbe als eigene Karte
+pub fn vorgang_karte(ui: &mut egui::Ui, v: &Vorgang) {
+    let s = v.stand();
+    if s.arbeit.is_some() || s.ergebnis.is_some_and(|r| r.map_or_else(|_| true, |m| !m.is_empty())) {
+        karte(ui, |ui| vorgang_zeile(ui, v));
+    }
+}
+
+/// Nummer eines Schritts im Kreis; erledigt wird daraus ein gruener Haken
+pub fn nummer(ui: &mut egui::Ui, nr: &str, fertig: bool) {
+    let f = farben(ui);
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+    let p = ui.painter();
+    if fertig {
+        p.circle_stroke(r.center(), 13.0, Stroke::new(1.5, f.gut));
+        p.text(r.center(), egui::Align2::CENTER_CENTER, symbol::HAKEN, FontId::new(14.0, symbole()), f.gut);
+    } else {
+        p.circle_filled(r.center(), 13.5, f.erhoben);
+        p.text(r.center(), egui::Align2::CENTER_CENTER, nr, FontId::new(15.0, halbfett()), f.text);
+    }
 }
 
 /// Inhalt rechtsbuendig in der laufenden Zeile
@@ -341,6 +423,31 @@ pub fn hauptknopf(ui: &mut egui::Ui, an: bool, zeichen: &str, text: &str) -> egu
     ui.add_enabled(an, egui::Button::new(job).fill(f.akzent_flaeche).stroke(Stroke::NONE))
 }
 
+/// Was bei der Installation angeklickt wurde
+#[derive(Default, Clone, Copy)]
+pub struct InstallWahl {
+    pub installieren: bool,
+    pub anderer_ordner: bool,
+}
+
+/// „Installieren“ und „Anderer Ordner …“, darunter das Ziel. `haupt`: Hauptaktion, sonst (freiwillig) ein normaler Knopf
+pub fn installzeile(ui: &mut egui::Ui, an: bool, haupt: bool, ziel: &std::path::Path, hinweis_text: &str) -> InstallWahl {
+    let mut w = InstallWahl::default();
+    ui.horizontal(|ui| {
+        let r = if haupt {
+            hauptknopf(ui, an, symbol::HERUNTERLADEN, "Installieren")
+        } else {
+            knopf(ui, an, Some(symbol::HERUNTERLADEN), "Installieren")
+        };
+        w.installieren = r.clicked();
+        let hilfe = "Liegt dort schon eine Installation, wird sie benutzt. Sonst ist es das Ziel für „Installieren“.";
+        w.anderer_ordner = knopf(ui, an, Some(symbol::ORDNER), "Anderer Ordner …").on_hover_text(hilfe).clicked();
+        hinweis(ui, hinweis_text);
+    });
+    hinweis(ui, format!("Ziel: {}", ziel.display()));
+    w
+}
+
 /// Normaler Knopf, auf Wunsch mit Symbol
 pub fn knopf(ui: &mut egui::Ui, an: bool, zeichen: Option<&str>, text: &str) -> egui::Response {
     let f = farben(ui);
@@ -350,7 +457,13 @@ pub fn knopf(ui: &mut egui::Ui, an: bool, zeichen: Option<&str>, text: &str) -> 
 
 /// Nebensaechlicher Knopf ohne Flaeche, nur Symbol; der Name steht im Hinweis
 pub fn symbolknopf(ui: &mut egui::Ui, an: bool, zeichen: &str, name: &str) -> egui::Response {
-    let knopf = egui::Button::new(icon(zeichen).size(15.0)).frame_when_inactive(false).min_size(Vec2::splat(32.0));
+    let farbe = farben(ui).text;
+    symbolknopf_farbig(ui, an, zeichen, name, farbe)
+}
+
+pub fn symbolknopf_farbig(ui: &mut egui::Ui, an: bool, zeichen: &str, name: &str, farbe: Color32) -> egui::Response {
+    let text = icon(zeichen).size(15.0).color(farbe);
+    let knopf = egui::Button::new(text).frame_when_inactive(false).min_size(Vec2::splat(32.0));
     let r = ui.add_enabled(an, knopf).on_hover_text(name).on_disabled_hover_text(name);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, an, name));
     r
@@ -577,15 +690,32 @@ pub fn legende(ui: &mut egui::Ui, teile: &[(Teil, f64)]) {
 
 // ---------------------------------------------------------------- Eingaben
 
-/// Beschriftetes Zahlenfeld (Name oben, Feld darunter)
-pub fn zahl_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, name: &str, wert: &mut T, von: T, bis: T, schritt: f64) -> egui::Response {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
+/// Beschriftung ueber einem Feld, mit Info-Symbol
+pub fn feldname(ui: &mut egui::Ui, name: &str) {
+    textzeile(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         hinweis(ui, name);
-        zahl_stil(ui);
-        ui.add_sized([118.0, 32.0], egui::DragValue::new(wert).range(von..=bis).speed(schritt))
+        super::hilfe::info(ui, name);
+    });
+}
+
+/// Name oben, Feld darunter. Feste Groesse, damit die Felder in `horizontal_wrapped` umbrechen.
+pub fn feldblock<R>(ui: &mut egui::Ui, name: &str, feld: impl FnOnce(&mut egui::Ui, f32) -> R) -> R {
+    const BREITE: f32 = 122.0;
+    ui.allocate_ui_with_layout(Vec2::new(BREITE, 58.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        feldname(ui, name);
+        feld(ui, BREITE)
     })
     .inner
+}
+
+/// Beschriftetes Zahlenfeld
+pub fn zahl_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, name: &str, wert: &mut T, von: T, bis: T, schritt: f64) -> egui::Response {
+    feldblock(ui, name, |ui, breite| {
+        zahl_stil(ui);
+        ui.add_sized([breite, 32.0], egui::DragValue::new(wert).range(von..=bis).speed(schritt))
+    })
 }
 
 /// Ziehfelder in diesem Bereich sehen aus wie Eingabefelder, nicht wie Knoepfe

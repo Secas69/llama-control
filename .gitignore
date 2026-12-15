@@ -15,3 +15,8 @@ nutzung.json
 
 # LiteLLM-Dienst: venv, Schluessel und erzeugte Konfiguration bleiben lokal
 /litellm/
+
+# Was Llama Control selbst installiert, und der Standardordner fuer Modelle
+/llama.cpp/
+/ComfyUI_windows_portable/
+/modelle/

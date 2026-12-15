@@ -156,6 +156,32 @@ pub fn gpu() -> Option<Gpu> {
     Some(Gpu { gesamt: teile.first()?.parse().ok()?, belegt: teile.get(1)?.parse().ok()?, frei: teile.get(2)?.parse().ok()? })
 }
 
+/// Hauptversion von CUDA, die der Treiber kann; None ohne NVIDIA-Karte
+pub fn cuda_version() -> Option<u32> {
+    let nvml = NVML.get_or_init(|| nvml_wrapper::Nvml::init().ok()).as_ref()?;
+    nvml.device_by_index(0).ok()?;
+    nvml.sys_cuda_driver_version().ok().map(|v| v as u32 / 1000)
+}
+
+/// Freier Platz auf dem Laufwerk dieses Ordners in GB
+pub fn platz_gb(ordner: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    // der Ordner selbst muss noch nicht da sein
+    let da = ordner.ancestors().find(|p| p.is_dir())?;
+    let mut frei = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(breit(&da.to_string_lossy()).as_ptr(), &mut frei, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(frei / (1 << 30))
+}
+
+/// Zufaelliger Schluessel aus dem Zufallsgenerator von Windows
+pub fn zufall_hex(bytes: usize) -> String {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    let mut puffer = vec![0u8; bytes];
+    let r = unsafe { BCryptGenRandom(std::ptr::null_mut(), puffer.as_mut_ptr(), bytes as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    assert_eq!(r, 0, "Zufallsgenerator von Windows antwortet nicht");
+    crate::laden::hex(&puffer)
+}
+
 /// PID, die auf dem TCP-Port lauscht
 pub fn port_pid(port: u16) -> Option<u32> {
     let aus = befehl("netstat").args(["-ano", "-p", "TCP"]).output().ok()?;
@@ -191,7 +217,7 @@ pub fn llama_server_finden() -> Option<PathBuf> {
     if direkt.exists() {
         return Some(direkt);
     }
-    let mut stapel = vec![ordner.to_path_buf()];
+    let mut stapel = vec![ordner];
     let mut treffer: Vec<PathBuf> = Vec::new();
     while let Some(o) = stapel.pop() {
         for e in std::fs::read_dir(&o).into_iter().flatten().flatten() {

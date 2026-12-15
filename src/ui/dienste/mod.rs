@@ -7,9 +7,11 @@ mod verbrauch;
 
 use super::elemente::*;
 use super::llamacpp::{PRUEFEN_ALLE, PRUEFEN_NACH_FEHLER};
+use super::ordner::OrdnerWahl;
 use crate::kern::{Art, Geteilt};
 use crate::konfig::{self, Einstellungen};
 use crate::litellm::{AnbieterDatei, Version};
+use crate::vorgang::Vorgang;
 use crate::{comfy as bilddienst, litellm as proxy, system};
 use eframe::egui;
 use std::collections::BTreeMap;
@@ -93,7 +95,6 @@ impl<T> Entwurf<T> {
     }
 }
 
-type Ergebnis = Result<String, String>;
 type Versionen = Option<Result<Vec<Version>, String>>;
 
 /// Antwort der letzten ComfyUI-Pruefung
@@ -110,9 +111,12 @@ pub struct Dienste {
     wahl_version: String,
     /// Zeitraum im Reiter „Verbrauch“
     verbrauch_tage: i64,
-    /// laufende Hintergrundarbeit (Text) und letztes Ergebnis
-    arbeit: Arc<Mutex<Option<String>>>,
-    ergebnis: Arc<Mutex<Option<Ergebnis>>>,
+    /// Arbeit an LiteLLM und an ComfyUI; beides geht gleichzeitig
+    litellm_vorgang: Vorgang,
+    comfy_vorgang: Vorgang,
+    comfy_neueste: Arc<Mutex<Option<bilddienst::Fassung>>>,
+    /// dorthin wuerde ComfyUI installiert
+    comfy_ziel: std::path::PathBuf,
     /// Protokoll: Lesezeit, Datei und Text
     log: Option<(Instant, std::path::PathBuf, String)>,
     modelle: Entwurf<konfig::ModellDatei>,
@@ -157,14 +161,34 @@ impl Dienste {
                 }
             });
         }
+        let comfy_neueste: Arc<Mutex<Option<bilddienst::Fassung>>> = Default::default();
+        {
+            let (neueste, z) = (comfy_neueste.clone(), z.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let f = bilddienst::neueste_fassung();
+                    let pause = if f.is_ok() { PRUEFEN_ALLE } else { PRUEFEN_NACH_FEHLER };
+                    if let Ok(f) = f {
+                        let alt = neueste.lock().unwrap().replace(f.clone());
+                        let neu = bilddienst::version_installiert().is_some_and(|v| proxy::ist_neuer(&f.version, &v));
+                        if neu && alt.is_none_or(|a| a.version != f.version) {
+                            z.lock().unwrap().log(format!("Neue ComfyUI-Version {} verfügbar (Reiter ComfyUI)", f.version), Art::Info);
+                        }
+                    }
+                    std::thread::sleep(pause);
+                }
+            });
+        }
         Dienste {
             reiter: Reiter::Uebersicht,
             installiert,
             versionen,
             wahl_version: String::new(),
             verbrauch_tage: 30,
-            arbeit: Default::default(),
-            ergebnis: Default::default(),
+            litellm_vorgang: Default::default(),
+            comfy_vorgang: Default::default(),
+            comfy_neueste,
+            comfy_ziel: konfig::daten_ordner(),
             log: None,
             modelle: Entwurf::neu(),
             anbieter: Entwurf::neu(),
@@ -182,6 +206,12 @@ impl Dienste {
         update(&self.installiert, &self.versionen)
     }
 
+    /// Neuere ComfyUI-Version als die installierte
+    pub fn comfy_update(&self) -> Option<String> {
+        let neueste = self.comfy_neueste.lock().unwrap().as_ref()?.version.clone();
+        proxy::ist_neuer(&neueste, &bilddienst::version_installiert()?).then_some(neueste)
+    }
+
     #[cfg(debug_assertions)]
     pub fn reiter_waehlen(&mut self, ansicht: super::Ansicht, nr: usize) {
         if let super::Ansicht::Dienst(d) = ansicht {
@@ -189,21 +219,28 @@ impl Dienste {
         }
     }
 
-    pub fn zeigen(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, einst: &mut Einstellungen) {
+    pub fn zeigen(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, einst: &mut Einstellungen, ordner: &mut OrdnerWahl) {
+        if !self.eingerichtet(ui, dienst, z, ordner) {
+            return;
+        }
         let reiter = dienst.reiter();
         if !reiter.contains(&self.reiter) {
             self.reiter = Reiter::Uebersicht;
         }
         match dienst {
             Dienst::LiteLLM => self.litellm_kopf(ui, z, einst),
-            Dienst::ComfyUI => self.comfy_kopf(ui, z),
+            Dienst::ComfyUI => {
+                self.comfy_kopf(ui, z);
+                // Speichern der Bildmodelle startet LiteLLM neu
+                vorgang_zeile(ui, &self.litellm_vorgang);
+            }
         }
         self.reiterzeile(ui, reiter, z);
         // der Kopf bleibt stehen, nur der Inhalt scrollt
         egui::ScrollArea::vertical().id_salt(("dienst", self.reiter.name())).auto_shrink([false, false]).show(ui, |ui| {
             match (self.reiter, dienst) {
                 (Reiter::Uebersicht, Dienst::LiteLLM) => self.litellm_uebersicht(ui, z, einst),
-                (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui),
+                (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui, z, ordner),
                 (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
                 (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &bilddienst::log_pfad()),
                 (Reiter::Modelle, _) => self.litellm_modelle(ui),
@@ -220,6 +257,35 @@ impl Dienste {
         });
     }
 
+    /// Fehlt der Dienst noch, erscheint statt der Reiter die Installation
+    fn eingerichtet(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, ordner: &mut OrdnerWahl) -> bool {
+        let (da, name, text) = match dienst {
+            Dienst::LiteLLM => {
+                (proxy::eingerichtet(), "LiteLLM", "Eine gemeinsame Adresse für lokale und Cloud-Modelle, etwa für OpenCode.")
+            }
+            // ein laufendes ComfyUI woanders ist auch recht
+            Dienst::ComfyUI => {
+                (bilddienst::eingerichtet() || self.comfy_an(), "ComfyUI", "Erzeugt Bilder, auf Anfrage auch für andere Programme.")
+            }
+        };
+        if da {
+            return true;
+        }
+        ui.horizontal(|ui| {
+            ui.heading(name);
+            hinweis(ui, "nicht installiert");
+        });
+        ui.add_space(8.0);
+        karte(ui, |ui| {
+            hinweis(ui, text);
+            match dienst {
+                Dienst::LiteLLM => self.litellm_einrichten(ui, z, ordner, true),
+                Dienst::ComfyUI => self.comfy_einrichten(ui, z, ordner, true),
+            }
+        });
+        false
+    }
+
     /// Name und Zustand links, Aktionen rechts; darunter Fortschritt oder Ergebnis der letzten Aktion
     fn dienst_kopf(&mut self, ui: &mut egui::Ui, name: &str, ton: Ton, stand: &str, aktionen: impl FnOnce(&mut Self, &mut egui::Ui)) {
         ui.horizontal(|ui| {
@@ -230,21 +296,7 @@ impl Dienste {
             hinweis(ui, stand);
             rechts(ui, |ui| aktionen(self, ui));
         });
-        if let Some(a) = self.arbeit.lock().unwrap().clone() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(a);
-            });
-        }
-        match &*self.ergebnis.lock().unwrap() {
-            Some(Ok(m)) => {
-                meldung(ui, Ton::Gut, m);
-            }
-            Some(Err(m)) => {
-                meldung(ui, Ton::Fehler, m);
-            }
-            None => {}
-        }
+        vorgang_zeile(ui, if name == "ComfyUI" { &self.comfy_vorgang } else { &self.litellm_vorgang });
     }
 
     /// Unterreiter; rechts daneben „Speichern“, sobald etwas geaendert ist
@@ -264,7 +316,9 @@ impl Dienste {
             }
             ui.spacing_mut().item_spacing.x = 8.0;
             rechts(ui, |ui| {
-                if hauptknopf(ui, self.frei(), symbol::SPEICHERN, "Speichern").on_hover_text("schreiben und LiteLLM neu starten").clicked()
+                if hauptknopf(ui, self.litellm_vorgang.frei(), symbol::SPEICHERN, "Speichern")
+                    .on_hover_text("schreiben und LiteLLM neu starten")
+                    .clicked()
                 {
                     if schluessel {
                         self.schluessel_speichern(z);
@@ -342,13 +396,8 @@ impl Dienste {
         });
     }
 
-    fn melden(&self, e: Ergebnis) {
-        *self.ergebnis.lock().unwrap() = Some(e);
-    }
-
-    /// Laeuft gerade keine Hintergrundarbeit?
-    fn frei(&self) -> bool {
-        self.arbeit.lock().unwrap().is_none()
+    fn melden(&self, e: Result<String, String>) {
+        self.litellm_vorgang.melden(e);
     }
 
     /// Laeuft ComfyUI (auch ausserhalb gestartet)? Fragt alle 3 s im Hintergrund nach.
@@ -365,16 +414,10 @@ impl Dienste {
         bilddienst::pid().is_some() || c.ja
     }
 
-    /// Arbeit ausserhalb des Fensters; Text und Ergebnis stehen solange unter dem Kopf
-    fn hintergrund(&mut self, text: &str, z: &Geteilt, f: impl FnOnce(&Geteilt) -> Result<String, String> + Send + 'static) {
-        *self.arbeit.lock().unwrap() = Some(text.to_string());
-        *self.ergebnis.lock().unwrap() = None;
-        let (arbeit, ergebnis, z) = (self.arbeit.clone(), self.ergebnis.clone(), z.clone());
-        std::thread::spawn(move || {
-            let r = f(&z);
-            *ergebnis.lock().unwrap() = Some(r);
-            *arbeit.lock().unwrap() = None;
-        });
+    /// Arbeit an LiteLLM ausserhalb des Fensters; Text und Ergebnis stehen solange unter dem Kopf
+    fn hintergrund(&self, text: &str, z: &Geteilt, f: impl FnOnce(&Geteilt) -> Result<String, String> + Send + 'static) {
+        let z = z.clone();
+        self.litellm_vorgang.starten(text, move |_| f(&z));
     }
 }
 

@@ -15,19 +15,20 @@ gemeinsame Adresse für alle Modelle.** In Rust geschrieben (egui), ohne Webober
 
 1. Zip vom [neuesten Release](https://github.com/viktoschi/llama-control/releases/latest) in einen eigenen Ordner entpacken.
    Die Einstellungen liegen neben der exe. Die exe ist nicht signiert, Windows warnt deshalb eventuell; eine SHA256-Datei liegt bei.
-2. Neben der exe `einstellungen.json` mit den eigenen Ordnern anlegen. Ohne Angabe gelten `D:\ai\llamacpp` und `D:\ai\ai_models`.
+2. `LlamaControl.exe` starten und der Einrichtung folgen: llama.cpp installieren, Modellordner füllen oder wählen, auf Wunsch
+   LiteLLM und ComfyUI dazu. Alles landet unterhalb dieses Ordners (`llama.cpp`, `modelle`, `litellm`,
+   `ComfyUI_windows_portable`); bei jedem Schritt geht auch ein eigener Ordner oder eine vorhandene Installation.
 
-   ```json
-   {
-     "llama_ordner": "C:\\llama.cpp",
-     "modell_ordner": "C:\\models"
-   }
-   ```
+Nötig sind Windows 10 oder 11 und am besten eine NVIDIA-Karte. Auf dem PC muss sonst nichts installiert sein:
+- **llama.cpp** kommt von GitHub, passend zum Treiber und samt CUDA-Laufzeit (ohne NVIDIA-Karte die Vulkan-Fassung).
+- **LiteLLM** bringt über [uv](https://github.com/astral-sh/uv) sein eigenes Python mit; dabei entsteht ein zufälliger Zugangsschlüssel.
+- **ComfyUI** ist die portable Fassung für NVIDIA. Aktualisiert wird mit dessen eigenem Updater (stabile Fassung, mit Sicherungszweig).
 
-3. `LlamaControl.exe` starten, **Modelle suchen** anklicken, GGUF-Dateien anhaken, **Starten**.
+Alle Downloads von GitHub werden mit der SHA-256-Summe verglichen. Eigene Ordner stehen in `einstellungen.json`
+(`llama_ordner`, `modell_ordner`, `litellm_ordner`) und `bilder.json` (`comfy_ordner`).
 
-Nötig sind Windows 10 oder 11, eine NVIDIA-Karte und ein Windows-Build von llama.cpp. LiteLLM (venv unter `litellm\venv`) und
-ComfyUI (portable, Ordner im Reiter ComfyUI eintragen) sind freiwillig.
+**Hilfe für Einsteiger:** Info-Symbole erklären jede Einstellung mit einer Empfehlung, jeder Reiter hat eine Einführung. Das
+Fragezeichen oben schaltet beides ab und wieder an. Die Texte stehen in `src\ui\hilfe.rs`.
 
 ## Bedienen
 
@@ -141,7 +142,8 @@ läuft weiter; die neue Fassung gilt ab dem nächsten Start.
 Gestaltung prüfen: `target\debug\LlamaControl.exe --bilder <Ordner> [1240x820]` (nur Debug-Build) rendert alle Ansichten
 unsichtbar als Rohbilder. Farben, Abstände und Bausteine stehen in `src\ui\elemente.rs`, die Kontraste prüft ein Test.
 Ohne Grafikkarte testen: Mit gesetzter Variable `LLAMA_ATTRAPPE` startet der Debug-Build statt llama-server einen Ersatz
-(`src\attrappe.rs`), so laufen Laden, Wechseln und Entladen mit echten Prozessen.
+(`src\attrappe.rs`), so laufen Laden, Wechseln und Entladen mit echten Prozessen. `LLAMA_CONTROL_DATEN=<Ordner>` nimmt einen anderen Datenordner
+(etwa einen leeren für den ersten Start), `--einrichten llama|modelle|litellm|comfy` führt die Schritte ohne Fenster aus.
 Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Plan und Befehl aus.
 
 ## Dateien
@@ -156,7 +158,8 @@ Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Pla
 - `src\comfy.rs` ComfyUI: Bildmodelle, Start/Stopp, Bilder rechnen
 - `src\nutzung.rs` Verbrauch je Tag und Modell
 - `src\prozess.rs` Dienste unsichtbar starten und an die Steuerung binden
-- `src\ui\` Fenster (egui): `mod` Rahmen, `modell` Modellansicht, `llamacpp` Update, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
+- `src\laden.rs` Downloads mit Prüfsumme, Entpacken (zip, 7z); `src\vorgang.rs` Hintergrundarbeit mit Fortschritt
+- `src\ui\` Fenster (egui): `mod` Rahmen, `einrichtung` erster Start, `hilfe` Erklärungen, `modell` Modellansicht, `llamacpp` Installation und Update, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
 - `src\tray.rs` Infobereich mit eigener Nachrichtenschleife
 - `src\api.rs` Steuer-API 8099 (`/status`, `/modelle`, `/protokoll`, `/wechsel`, `/start`, `/stopp`, `/neustart`, `/fenster`)
 - `src\mcp.rs` MCP-Server (stdio)

@@ -6,27 +6,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 /// Name des Programms (Fenstertitel, Infobereich, Autostart)
 pub const NAME: &str = "Llama Control";
 
-/// Ordner mit llama-server.exe und Wurzel der GGUF-Sammlung (einstellungen.json, gelten ab dem naechsten Start)
-static ORDNER: LazyLock<(PathBuf, PathBuf)> = LazyLock::new(|| {
-    let e = einstellungen_laden();
-    (e.llama_ordner.into(), e.modell_ordner.into())
-});
-
-pub fn llama_ordner() -> &'static Path {
-    &ORDNER.0
+/// Wo alles liegt. Ohne eigene Angabe unterhalb von Llama Control selbst.
+#[derive(Debug, Clone)]
+struct Ordner {
+    llama: PathBuf,
+    modelle: PathBuf,
+    litellm: PathBuf,
 }
 
-pub fn modell_ordner() -> &'static Path {
-    &ORDNER.1
+impl Ordner {
+    fn aus(e: &Einstellungen) -> Ordner {
+        let oder = |eigener: &str, name: &str| if eigener.is_empty() { daten_pfad(name) } else { PathBuf::from(eigener) };
+        Ordner {
+            llama: oder(&e.llama_ordner, "llama.cpp"),
+            modelle: oder(&e.modell_ordner, "modelle"),
+            litellm: oder(&e.litellm_ordner, "litellm"),
+        }
+    }
+}
+
+/// im Fenster aenderbar, deshalb nicht fest
+static ORDNER: LazyLock<RwLock<Ordner>> = LazyLock::new(|| RwLock::new(Ordner::aus(&einstellungen_laden())));
+
+fn ordner() -> Ordner {
+    ORDNER.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Ordner mit llama-server.exe
+pub fn llama_ordner() -> PathBuf {
+    ordner().llama
+}
+
+/// Wurzel der GGUF-Sammlung
+pub fn modell_ordner() -> PathBuf {
+    ordner().modelle
+}
+
+/// venv, Konfiguration und Schluessel von LiteLLM
+pub fn litellm_ordner() -> PathBuf {
+    ordner().litellm
+}
+
+/// Ordner in den Einstellungen aendern; gilt sofort
+pub fn ordner_setzen(aendern: impl FnOnce(&mut Einstellungen)) -> Einstellungen {
+    let e = einstellungen_aendern(aendern);
+    *ORDNER.write().unwrap_or_else(|e| e.into_inner()) = Ordner::aus(&e);
+    e
 }
 
 /// Ordner mit modelle.json usw.: neben der exe; beim Entwickeln (target\...) das Projekt.
 pub fn daten_ordner() -> PathBuf {
+    // zum Testen mit leerem Ordner
+    #[cfg(debug_assertions)]
+    if let Some(o) = std::env::var_os("LLAMA_CONTROL_DATEN") {
+        return o.into();
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let mut ordner = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let text = ordner.to_string_lossy().to_lowercase();
@@ -420,8 +459,14 @@ pub struct Einstellungen {
     /// LiteLLM mit der Steuerung starten
     pub litellm: bool,
     pub litellm_port: u16,
+    /// Info-Symbole und Einfuehrungen zeigen
+    pub hilfe: bool,
+    /// Reiter, deren Einfuehrung mit „Verstanden“ geschlossen wurde
+    pub hilfe_gelesen: Vec<String>,
+    /// eigene Ordner; leer = unterhalb von Llama Control
     pub llama_ordner: String,
     pub modell_ordner: String,
+    pub litellm_ordner: String,
 }
 
 impl Default for Einstellungen {
@@ -435,8 +480,11 @@ impl Default for Einstellungen {
             entladen_nach_min: 30,
             litellm: true,
             litellm_port: 4000,
-            llama_ordner: r"D:\ai\llamacpp".into(),
-            modell_ordner: r"D:\ai\ai_models".into(),
+            hilfe: true,
+            hilfe_gelesen: Vec::new(),
+            llama_ordner: String::new(),
+            modell_ordner: String::new(),
+            litellm_ordner: String::new(),
         }
     }
 }
@@ -462,7 +510,7 @@ pub fn einstellungen_aendern(aendern: impl FnOnce(&mut Einstellungen)) -> Einste
 pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
     let bekannte: Vec<String> = bekannt.iter().map(|m| m.datei.to_lowercase()).collect();
     let mut gefunden = Vec::new();
-    let mut stapel = vec![modell_ordner().to_path_buf()];
+    let mut stapel = vec![modell_ordner()];
     let teil = regex::Regex::new(r"-0000[2-9]-of-\d{5}\.gguf$").unwrap();
     while let Some(ordner) = stapel.pop() {
         let Ok(it) = std::fs::read_dir(&ordner) else { continue };
@@ -476,11 +524,11 @@ pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
             if !name.ends_with(".gguf") || name.starts_with("mmproj") || teil.is_match(&name) {
                 continue;
             }
-            if name.contains("engram") || (name.contains("embed") && name.contains("bge")) {
+            if name.contains("engram") {
                 continue;
             }
             let pfad = p.to_string_lossy().to_lowercase();
-            if !bekannte.contains(&pfad) {
+            if !bekannte.contains(&pfad) && ist_sprachmodell(&p) {
                 gefunden.push(p);
             }
         }
@@ -489,11 +537,24 @@ pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
     gefunden
 }
 
+/// Bildmodelle (Flux …), Text-Encoder, Embeddings und Reranker gibt es auch als GGUF; als Chat-Modell starten sie nicht
+fn ist_sprachmodell(pfad: &Path) -> bool {
+    let Ok(g) = crate::gguf::Gguf::einzeln(pfad) else { return false };
+    let arch = g.meta.get("general.architecture").and_then(|w| w.text()).unwrap_or("").to_string();
+    g.meta.contains_key("tokenizer.ggml.model")
+        && !g.meta.contains_key(&format!("{arch}.pooling_type"))
+        && !arch.contains("bert")
+        && !arch.starts_with("t5")
+}
+
 /// Neues Modell aus einer GGUF-Datei: id aus dem Dateinamen, mmproj im selben Ordner
-pub fn modell_aus_datei(pfad: &Path) -> Modell {
+pub fn modell_aus_datei(pfad: &Path, vorhandene: &[Modell]) -> Modell {
     let stamm = pfad.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ohne_teil = regex::Regex::new(r"-00001-of-\d{5}$").unwrap().replace(&stamm, "").into_owned();
-    let id = ohne_teil.to_lowercase().replace([' ', '.'], "-");
+    let basis = ohne_teil.to_lowercase().replace([' ', '.'], "-");
+    // gleicher Dateiname in zwei Ordnern: zweite id bekommt eine Nummer
+    let frei = |id: &String| !vorhandene.iter().any(|m| m.id == *id);
+    let id = std::iter::once(basis.clone()).chain((2..).map(|n| format!("{basis}-{n}"))).find(frei).unwrap_or(basis);
     let mmproj = pfad.parent().and_then(|o| {
         std::fs::read_dir(o)
             .ok()?
@@ -501,14 +562,20 @@ pub fn modell_aus_datei(pfad: &Path) -> Modell {
             .map(|e| e.path())
             .find(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase().starts_with("mmproj")).unwrap_or(false))
     });
-    Modell {
+    let mut m = Modell {
         id,
         name: ohne_teil,
         datei: pfad.to_string_lossy().into_owned(),
         mmproj: mmproj.map(|p| p.to_string_lossy().into_owned()),
         kontext: std_kontext(),
         ..Modell::default()
+    };
+    if let Ok(a) = crate::plan::analysieren(&m)
+        && a.kontext_max > 0
+    {
+        m.kontext = m.kontext.min(a.kontext_max);
     }
+    m
 }
 
 #[cfg(test)]

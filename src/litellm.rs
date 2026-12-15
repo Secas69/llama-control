@@ -5,7 +5,8 @@
 use crate::comfy::{self, BildModell};
 use crate::kern::{Art, Geteilt};
 use crate::prozess::{self, Dienstprozess};
-use crate::{konfig, netz, system, weiche};
+use crate::vorgang::Vorgang;
+use crate::{konfig, laden, netz, system, weiche};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -53,9 +54,9 @@ pub struct AnbieterDatei {
     pub anbieter: Vec<Anbieter>,
 }
 
-/// Unterordner `litellm` neben modelle.json (venv, config.yaml, anbieter.json, .env)
+/// Ordner von LiteLLM (venv, config.yaml, anbieter.json, .env)
 pub fn ordner() -> PathBuf {
-    konfig::daten_ordner().join("litellm")
+    konfig::litellm_ordner()
 }
 
 pub fn log_pfad() -> PathBuf {
@@ -244,7 +245,7 @@ pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
                            "description": m.anzeige()},
         }));
     }
-    for b in comfy::bilder_laden().bildmodelle {
+    for b in comfy::angebotene_modelle() {
         liste.push(json!({
             "model_name": name_bild(&b),
             "litellm_params": {"model": format!("openai/{}", b.id), "api_base": weiche, "api_key": "lokal", "timeout": 1800},
@@ -404,6 +405,77 @@ fn port_belegt(port: u16) -> Option<String> {
 
 // ---------------------------------------------------------------- Version und Update
 
+/// Ist LiteLLM in unserem venv installiert?
+pub fn eingerichtet() -> bool {
+    venv_programm("litellm.exe").exists()
+}
+
+/// Erstinstallation: eigenes Python und venv im LiteLLM-Ordner, empfohlene Version, Zugangsschluessel, Start.
+/// Braucht kein Python auf dem PC; uv (astral-sh) laedt ein passendes und prueft es selbst.
+pub fn einrichten(v: &Vorgang, z: &Geteilt) -> Result<String, String> {
+    std::fs::create_dir_all(ordner()).map_err(|e| e.to_string())?;
+    let uv = uv_bereitstellen(v)?;
+    v.schritt("Python wird eingerichtet …");
+    let aus = system::befehl(uv)
+        .args(["venv", "--clear", "--seed", "--managed-python", "--python", "3.12"])
+        .arg(ordner().join("venv"))
+        .env("UV_PYTHON_INSTALL_DIR", ordner().join("python"))
+        .env("UV_CACHE_DIR", ordner().join("uv").join("cache"))
+        .env("UV_NO_PROGRESS", "1")
+        .current_dir(ordner())
+        .output()
+        .map_err(|e| format!("uv startet nicht: {e}"))?;
+    ausgabe_protokollieren("Python einrichten", &aus);
+    if !aus.status.success() {
+        return Err(format!("Python ließ sich nicht einrichten: {}", letzte_zeilen(&aus.stderr)));
+    }
+    let version = empfohlen(&versionen()?).ok_or("Keine empfohlene LiteLLM-Version gefunden.")?.nummer.clone();
+    if !umgebung().contains_key(MASTER_KEY) {
+        let alt = std::fs::read_to_string(env_pfad()).unwrap_or_default();
+        konfig::text_speichern(&env_pfad(), &format!("{alt}{MASTER_KEY}=sk-{}\n", system::zufall_hex(24)))?;
+    }
+    v.schritt(format!("LiteLLM {version} wird installiert, das dauert einige Minuten …"));
+    installieren(&version, z)?;
+    if !eingerichtet() {
+        return Err("LiteLLM ist nach der Installation nicht zu finden, siehe Protokoll.".into());
+    }
+    Ok(format!("LiteLLM {version} ist installiert. Der Zugangsschlüssel steht im Reiter „Schlüssel“."))
+}
+
+/// uv vom PC nehmen oder von GitHub laden
+fn uv_bereitstellen(v: &Vorgang) -> Result<PathBuf, String> {
+    let eigenes = ordner().join("uv").join("uv.exe");
+    let pfade = std::env::var_os("PATH").unwrap_or_default();
+    let vorhanden = std::env::split_paths(&pfade).map(|p| p.join("uv.exe")).chain([eigenes.clone()]).find(|p| p.is_file());
+    if let Some(p) = vorhanden {
+        return Ok(p);
+    }
+    v.schritt("uv wird geladen …");
+    let release = laden::github("astral-sh/uv", "releases/latest")?;
+    let name = "uv-x86_64-pc-windows-msvc.zip";
+    let paket = laden::pakete(&release).into_iter().find(|p| p.name == name).ok_or("uv: kein Paket für Windows gefunden.")?;
+    let ziel = ordner().join("uv");
+    let zip = laden::holen(&paket, &ziel, &|g, t| v.fortschritt(g, t))?;
+    laden::zip_entpacken(&zip, &ziel)?;
+    let _ = std::fs::remove_file(zip);
+    if eigenes.is_file() { Ok(eigenes) } else { Err("uv.exe fehlt im Paket.".into()) }
+}
+
+fn ausgabe_protokollieren(titel: &str, aus: &std::process::Output) {
+    use std::io::Write;
+    if let Ok(mut log) = prozess::log_oeffnen(&log_pfad()) {
+        let _ = writeln!(log, "\n===== {} {titel} =====", system::uhrzeit());
+        let _ = log.write_all(&aus.stdout);
+        let _ = log.write_all(&aus.stderr);
+    }
+}
+
+fn letzte_zeilen(ausgabe: &[u8]) -> String {
+    let text = String::from_utf8_lossy(ausgabe);
+    let zeilen: Vec<&str> = text.lines().filter(|z| !z.trim().is_empty()).collect();
+    zeilen[zeilen.len().saturating_sub(3)..].join(" / ")
+}
+
 /// Python des venv, abgeschottet von Benutzerpaketen und Umgebungsvariablen
 fn python(argumente: &[&str]) -> std::io::Result<std::process::Output> {
     system::befehl(venv_programm("python.exe")).arg("-I").args(argumente).output()
@@ -478,14 +550,15 @@ fn versions_schluessel(v: &str) -> Vec<u64> {
 /// .pth-Dateien im venv, die nicht in der Erlaubnisliste stehen
 pub fn verdaechtige_pth() -> Vec<String> {
     let sp = ordner().join("venv").join("Lib").join("site-packages");
-    std::fs::read_dir(sp)
-        .map(|it| {
-            it.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.to_lowercase().ends_with(".pth") && !PTH_ERLAUBT.contains(&n.as_str()))
-                .collect()
-        })
-        .unwrap_or_default()
+    // legt uv in jedem venv an; nur mit genau diesem Inhalt harmlos
+    let von_uv = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.trim() == "import _virtualenv");
+    let pfade = std::fs::read_dir(sp).into_iter().flatten().flatten().map(|e| e.path());
+    pfade
+        .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p)))
+        .filter(|(n, _)| n.to_lowercase().ends_with(".pth") && !PTH_ERLAUBT.contains(&n.as_str()))
+        .filter(|(n, p)| !(n == "_virtualenv.pth" && von_uv(p)))
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// Installiert genau diese Version (pip im venv), prueft danach auf fremde .pth-Dateien und startet neu.
@@ -498,16 +571,9 @@ pub fn installieren(version: &str, z: &Geteilt) -> Result<String, String> {
     z.lock().unwrap().log(format!("LiteLLM {version} wird installiert …"), Art::Info);
     let paket = format!("litellm[proxy]=={version}");
     let aus = python(&["-m", "pip", "install", "--disable-pip-version-check", "--no-input", &paket]).map_err(|e| e.to_string())?;
-    if let Ok(mut log) = prozess::log_oeffnen(&log_pfad()) {
-        use std::io::Write;
-        let _ = writeln!(log, "\n===== {} pip install {paket} =====", system::uhrzeit());
-        let _ = log.write_all(&aus.stdout);
-        let _ = log.write_all(&aus.stderr);
-    }
+    ausgabe_protokollieren(&format!("pip install {paket}"), &aus);
     if !aus.status.success() {
-        let fehler = String::from_utf8_lossy(&aus.stderr);
-        let letzte: Vec<&str> = fehler.lines().rev().take(3).collect();
-        return Err(format!("pip ist gescheitert: {}", letzte.into_iter().rev().collect::<Vec<_>>().join(" / ")));
+        return Err(format!("pip ist gescheitert: {}", letzte_zeilen(&aus.stderr)));
     }
     let fremd = verdaechtige_pth();
     if !fremd.is_empty() {

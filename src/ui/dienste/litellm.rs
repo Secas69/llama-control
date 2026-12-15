@@ -5,6 +5,7 @@ use crate::kern::Geteilt;
 use crate::konfig::{self, Einstellungen};
 use crate::litellm::{self, Anbieter, MINDESTALTER_TAGE};
 use crate::ui::elemente::*;
+use crate::ui::ordner::{OrdnerWahl, Zweck};
 use crate::{comfy, system, weiche};
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ impl Dienste {
             Some(p) => format!("läuft unter http://127.0.0.1:{} · Prozess {p}", einst.litellm_port),
             None => "gestoppt".into(),
         };
-        let frei = self.frei();
+        let frei = self.litellm_vorgang.frei();
         self.dienst_kopf(ui, "LiteLLM", if pid.is_some() { Ton::Gut } else { Ton::Aus }, &stand, |d, ui| {
             let mut starten = false;
             if pid.is_some() {
@@ -46,6 +47,47 @@ impl Dienste {
             if symbolknopf(ui, true, symbol::ORDNER, "LiteLLM-Ordner öffnen").clicked() {
                 let _ = std::process::Command::new("explorer").arg(litellm::ordner()).spawn();
             }
+        });
+    }
+
+    /// Erstinstallation oder Ordner angeben; auch im Schritt der Einrichtung
+    pub fn litellm_einrichten(&mut self, ui: &mut egui::Ui, z: &Geteilt, ordner: &mut OrdnerWahl, haupt: bool) {
+        if litellm::eingerichtet() {
+            let v = self.installiert.lock().unwrap().clone().unwrap_or_default();
+            hinweis(ui, format!("LiteLLM {v} in {}", litellm::ordner().display()));
+        } else {
+            let frei = self.litellm_vorgang.frei() && ordner.frei();
+            let w = installzeile(ui, frei, haupt, &litellm::ordner(), "etwa 1 GB, bringt sein eigenes Python mit");
+            if w.installieren {
+                let (z, installiert) = (z.clone(), self.installiert.clone());
+                self.litellm_vorgang.starten("LiteLLM wird vorbereitet …", move |v| {
+                    let r = litellm::einrichten(v, &z);
+                    let jetzt = litellm::version_installiert();
+                    *installiert.lock().unwrap() = jetzt;
+                    r
+                });
+            }
+            if w.anderer_ordner {
+                ordner.oeffnen(Zweck::LiteLLM);
+            }
+        }
+        vorgang_zeile(ui, &self.litellm_vorgang);
+    }
+
+    /// Nach der Wahl eines anderen Ordners: Entwuerfe gehoeren zum alten, vorhandenes LiteLLM starten
+    pub fn litellm_ordner_gewaehlt(&mut self, z: &Geteilt) {
+        self.anbieter.verwerfen();
+        self.schluessel_verwerfen();
+        if !litellm::eingerichtet() {
+            self.litellm_vorgang.melden(Ok("Dort liegt noch kein LiteLLM, „Installieren“ legt es dort an.".into()));
+            return;
+        }
+        let (z, installiert) = (z.clone(), self.installiert.clone());
+        self.litellm_vorgang.starten("LiteLLM startet …", move |_| {
+            let jetzt = litellm::version_installiert();
+            *installiert.lock().unwrap() = jetzt;
+            litellm::neu_starten(&z);
+            Ok("Vorhandenes LiteLLM wird benutzt.".into())
         });
     }
 
@@ -139,7 +181,7 @@ impl Dienste {
                     }
                 });
                 let neu = Some(&self.wahl_version) != installiert.as_ref();
-                let an = self.frei() && neu;
+                let an = self.litellm_vorgang.frei() && neu;
                 let geklickt = if update.is_some() && neu {
                     hauptknopf(ui, an, symbol::HERUNTERLADEN, "Installieren").clicked()
                 } else {

@@ -3,6 +3,7 @@
 use super::Dienste;
 use crate::kern::Geteilt;
 use crate::ui::elemente::*;
+use crate::ui::ordner::{OrdnerWahl, Zweck};
 use crate::{comfy, litellm};
 use eframe::egui::{self, RichText};
 use std::collections::BTreeMap;
@@ -18,15 +19,20 @@ impl Dienste {
             (None, true) => format!("läuft unter {} · außerhalb gestartet", b.comfy_url),
             _ => "gestoppt · startet bei der ersten Bildanfrage von selbst".into(),
         };
-        let frei = self.frei();
+        let frei = self.comfy_vorgang.frei();
         self.dienst_kopf(ui, "ComfyUI", if laeuft { Ton::Gut } else { Ton::Aus }, &stand, |d, ui| {
             if !laeuft {
                 if hauptknopf(ui, frei, symbol::START, "Starten").clicked() {
-                    d.hintergrund("ComfyUI startet (bis etwa 1 Minute) …", z, |z| {
-                        comfy::sicherstellen(&comfy::bilder_laden(), z).map(|_| "ComfyUI ist bereit.".into())
+                    let z = z.clone();
+                    d.comfy_vorgang.starten("ComfyUI startet (bis etwa 1 Minute) …", move |_| {
+                        comfy::sicherstellen(&comfy::bilder_laden(), &z).map(|_| "ComfyUI ist bereit.".into())
                     });
                 }
                 return;
+            }
+            let hilfe = "Öffnet die Oberfläche von ComfyUI. Dort erzeugst du Bilder und findest Vorlagen samt Download der Modelle.";
+            if hauptknopf(ui, true, symbol::CHAT, "Im Browser öffnen").on_hover_text(hilfe).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&b.comfy_url));
             }
             if knopf(ui, eigen.is_some(), Some(symbol::STOPP), "Stopp")
                 .on_disabled_hover_text("Außerhalb gestartet, bitte dort beenden")
@@ -35,7 +41,7 @@ impl Dienste {
                 comfy::beenden();
             }
             if knopf(ui, frei, None, "Grafikspeicher freigeben").clicked() {
-                d.hintergrund("ComfyUI gibt Grafikspeicher frei …", z, |_| {
+                d.comfy_vorgang.starten("ComfyUI gibt Grafikspeicher frei …", |_| {
                     comfy::freigeben();
                     Ok("Die Modelle in ComfyUI sind entladen.".into())
                 });
@@ -43,8 +49,9 @@ impl Dienste {
         });
     }
 
-    pub(super) fn comfy_uebersicht(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn comfy_uebersicht(&mut self, ui: &mut egui::Ui, z: &Geteilt, ordner: &mut OrdnerWahl) {
         let b = comfy::bilder_laden();
+        self.comfy_version(ui, z);
         karte(ui, |ui| {
             titel(ui, "So arbeitet ComfyUI mit");
             hinweis(
@@ -60,11 +67,107 @@ impl Dienste {
             });
             zeile(ui, "Ordner", |ui| {
                 ui.label(RichText::new(&b.comfy_ordner).monospace());
+                if knopf(ui, ordner.frei() && self.comfy_vorgang.frei(), Some(symbol::ORDNER), "Ändern").clicked() {
+                    ordner.oeffnen(Zweck::ComfyUI);
+                }
             });
             zeile(ui, "Startoptionen", |ui| {
                 ui.add(egui::Label::new(RichText::new(b.comfy_argumente.join(" ")).monospace()).wrap());
             });
         });
+    }
+
+    fn comfy_version(&mut self, ui: &mut egui::Ui, z: &Geteilt) {
+        let installiert = comfy::version_installiert();
+        let neueste = self.comfy_neueste.lock().unwrap().clone();
+        let update = self.comfy_update();
+        karte(ui, |ui| {
+            ui.horizontal(|ui| {
+                titel(ui, "Version");
+                rechts(ui, |ui| {
+                    if symbolknopf(ui, true, symbol::NEU_LADEN, "Neu auf GitHub nachsehen").clicked() {
+                        let n = self.comfy_neueste.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(f) = comfy::neueste_fassung() {
+                                *n.lock().unwrap() = Some(f);
+                            }
+                        });
+                    }
+                });
+            });
+            zeile(ui, "Installiert", |ui| {
+                ui.label(fett(installiert.clone().unwrap_or_else(|| "unbekannt".into())));
+                if update.is_none() && installiert.is_some() && neueste.is_some() {
+                    hinweis(ui, "aktuell");
+                }
+            });
+            if let Some(f) = &neueste {
+                zeile(ui, "Neueste", |ui| {
+                    ui.label(fett(&f.version));
+                    hinweis(ui, format!("vom {}", f.datum));
+                    ui.hyperlink_to("Neuerungen", &f.seite);
+                });
+            }
+            if let Some(n) = &update {
+                ui.add_space(4.0);
+                if hauptknopf(ui, self.comfy_vorgang.frei(), symbol::HERUNTERLADEN, &format!("Auf {n} aktualisieren")).clicked() {
+                    let z = z.clone();
+                    self.comfy_vorgang.starten("ComfyUI wird aktualisiert …", move |v| comfy::aktualisieren(v, &z));
+                }
+                hinweis(
+                    ui,
+                    "Benutzt den Updater von ComfyUI. Deine Modelle, Bilder und Erweiterungen bleiben. Einzelne Erweiterungen können \
+                     nach einem großen Versionssprung Probleme machen; der alte Stand bleibt als Sicherungszweig erhalten.",
+                );
+            }
+        });
+    }
+
+    /// Installieren oder einen Ordner angeben; auch im Schritt der Einrichtung
+    pub fn comfy_einrichten(&mut self, ui: &mut egui::Ui, z: &Geteilt, ordner: &mut OrdnerWahl, haupt: bool) {
+        if comfy::eingerichtet() {
+            let v = comfy::version_installiert().unwrap_or_default();
+            hinweis(ui, format!("ComfyUI {v} in {}", comfy::bilder_laden().comfy_ordner));
+        } else {
+            let frei = self.comfy_vorgang.frei() && ordner.frei();
+            let angebot = self.comfy_neueste.lock().unwrap().clone().map_or(String::new(), |f| {
+                let groesse = f.paket.map_or("nur für NVIDIA-Karten".into(), |p| format!("{} MB", p.groesse / 1_048_576));
+                format!("{}, {groesse}", f.version)
+            });
+            let w = installzeile(ui, frei, haupt, &self.comfy_ziel.join("ComfyUI_windows_portable"), &angebot);
+            if w.installieren {
+                let (z, ziel) = (z.clone(), self.comfy_ziel.clone());
+                self.bilder.verwerfen();
+                self.comfy_dateien = None;
+                self.comfy_vorgang.starten("ComfyUI wird vorbereitet …", move |v| {
+                    let r = comfy::installieren(&ziel, v)?;
+                    litellm::aktualisieren(&z);
+                    Ok(r)
+                });
+            }
+            if w.anderer_ordner {
+                ordner.oeffnen(Zweck::ComfyUI);
+            }
+        }
+        vorgang_zeile(ui, &self.comfy_vorgang);
+    }
+
+    /// Gewaehlter Ordner: vorhandenes ComfyUI benutzen, sonst (wenn noch keins da ist) als Ziel merken
+    pub fn comfy_ordner_gewaehlt(&mut self, z: &Geteilt, pfad: PathBuf) {
+        match comfy::uebernehmen(&pfad) {
+            Ok(m) => {
+                self.comfy_vorgang.melden(Ok(m));
+                self.bilder.verwerfen();
+                self.comfy_dateien = None;
+                let z = z.clone();
+                std::thread::spawn(move || litellm::aktualisieren(&z));
+            }
+            Err(e) if comfy::eingerichtet() => self.comfy_vorgang.melden(Err(e)),
+            Err(_) => {
+                self.comfy_ziel = pfad;
+                self.comfy_vorgang.melden(Ok("Dort liegt noch kein ComfyUI, „Installieren“ legt es dort an.".into()));
+            }
+        }
     }
 
     /// Reiter „Bildmodelle“ (ComfyUI): Formular mit Dateiauswahl
@@ -124,11 +227,7 @@ impl Dienste {
                     *geaendert |= zahl_feld(ui, "Schritte", &mut m.schritte, 1, 100, 0.2).changed();
                     *geaendert |= zahl_feld(ui, "CFG", &mut m.cfg, 0.0, 20.0, 0.1).changed();
                     for (name, wert) in [("Sampler", &mut m.sampler), ("Scheduler", &mut m.scheduler)] {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            hinweis(ui, name);
-                            *geaendert |= textfeld(ui, wert, 118.0, "").changed();
-                        });
+                        *geaendert |= feldblock(ui, name, |ui, breite| textfeld(ui, wert, breite, "").changed());
                     }
                 });
             });

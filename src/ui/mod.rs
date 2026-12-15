@@ -1,17 +1,21 @@
 //! Oberflaeche (egui): Rahmen mit Kopf, Modellliste und Fuss. Der Inhalt liegt in
-//! `modell` (ein Modell), `llamacpp` (Version und Update), `dienste` (LiteLLM, ComfyUI) und `dialoge`.
+//! `einrichtung` (erster Start), `modell` (ein Modell), `llamacpp` (Version und Update), `dienste` (LiteLLM, ComfyUI) und `dialoge`.
 
 #[cfg(debug_assertions)]
 pub mod bilder;
 mod dialoge;
 mod dienste;
+mod einrichtung;
 mod elemente;
+mod hilfe;
 mod llamacpp;
 mod modell;
+mod ordner;
 
 use self::dienste::{Dienst, Dienste};
 use self::elemente::*;
 use self::llamacpp::LlamaCpp;
+use self::ordner::OrdnerWahl;
 use crate::api::UiWunsch;
 use crate::kern::{self, Art, Befehl, Geteilt, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
@@ -63,6 +67,11 @@ pub struct App {
     /// Fenster liegt noch ausserhalb des Bildschirms (versteckter Start)
     ausserhalb: bool,
     ansicht: Ansicht,
+    /// Einrichtung statt Modellansicht zeigen
+    einrichtung_offen: bool,
+    /// Startbefehl, der auf ein „Trotzdem“ wartet, und der Kontext, der passen wuerde
+    startfrage: Option<(Befehl, u32)>,
+    ordner: OrdnerWahl,
     llamacpp: LlamaCpp,
     dienste: Dienste,
     #[cfg(debug_assertions)]
@@ -87,6 +96,7 @@ impl App {
         let (analyse_tx, analyse_rx) = channel();
         let llamacpp = LlamaCpp::neu(z.clone(), kern.clone());
         let dienste = Dienste::neu(&z);
+        let leer = daten.modelle.is_empty();
         let mut app = App {
             z,
             kern,
@@ -113,6 +123,9 @@ impl App {
             verstecken_nach: if versteckt { 3 } else { 0 },
             ausserhalb: versteckt,
             ansicht: Ansicht::Modelle,
+            einrichtung_offen: leer,
+            startfrage: None,
+            ordner: OrdnerWahl::default(),
             llamacpp,
             dienste,
             #[cfg(debug_assertions)]
@@ -218,6 +231,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(debug_assertions)]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, eingabe: &mut egui::RawInput) {
+        self.klick_einspeisen(eingabe);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         self.bilderlauf(ctx);
@@ -278,16 +296,37 @@ impl eframe::App for App {
         let flaeche = |x: i8, y: i8| egui::Frame::new().fill(grund).inner_margin(egui::Margin::symmetric(x, y));
         egui::Panel::top("kopf").frame(flaeche(16, 8)).show(ui, |ui| self.kopf(ui, &zustand));
         egui::Panel::bottom("fuss").frame(flaeche(16, 4)).show(ui, |ui| self.fuss(ui, &zustand));
-        if self.ansicht == Ansicht::Modelle {
+        hilfe::hilfe_setzen(&ctx, self.einst.hilfe);
+        if let Some((zweck, pfad)) = self.ordner.abholen() {
+            self.ordner_gewaehlt(zweck, pfad);
+        }
+        if self.ansicht == Ansicht::Modelle && !self.einrichtung_offen {
             let liste = egui::Panel::left("liste").resizable(true).default_size(300.0).size_range(240.0..=420.0);
             liste.show_separator_line(false).frame(flaeche(8, 12)).show(ui, |ui| self.modellliste(ui, &zustand));
         }
         egui::CentralPanel::default().frame(flaeche(16, 12)).show(ui, |ui| match self.ansicht {
-            Ansicht::Modelle => self.mitte(ui, &zustand),
-            Ansicht::LlamaCpp => {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.llamacpp.zeigen(ui));
+            Ansicht::Modelle if self.einrichtung_offen => self.einrichtung(ui),
+            Ansicht::Modelle => {
+                self.einfuehrung(ui, "Modelle");
+                self.llama_fehlt(ui);
+                if self.bibliothek.is_some() {
+                    karte(ui, |ui| {
+                        titel(ui, "Neue Modelle");
+                        self.funde(ui);
+                    });
+                }
+                self.mitte(ui, &zustand);
             }
-            Ansicht::Dienst(d) => self.dienste.zeigen(ui, d, &self.z, &mut self.einst),
+            Ansicht::LlamaCpp => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    self.einfuehrung(ui, "llama.cpp");
+                    self.llamacpp.zeigen(ui, &mut self.ordner);
+                });
+            }
+            Ansicht::Dienst(d) => {
+                self.einfuehrung(ui, if d == Dienst::LiteLLM { "LiteLLM" } else { "ComfyUI" });
+                self.dienste.zeigen(ui, d, &self.z, &mut self.einst, &mut self.ordner);
+            }
         });
         self.dialoge(&ctx);
     }
@@ -315,6 +354,15 @@ impl App {
                 if symbolknopf(ui, true, zeichen, name).clicked() {
                     self.dunkel_umschalten(ui.ctx());
                 }
+                let name = if self.einst.hilfe { "Hilfe ausblenden" } else { "Hilfe und Einführungen zeigen" };
+                let farbe = if self.einst.hilfe { farben(ui).akzent } else { farben(ui).text_leise };
+                if symbolknopf_farbig(ui, true, symbol::HILFE, name, farbe).clicked() {
+                    self.einst = konfig::einstellungen_aendern(|e| {
+                        e.hilfe = !e.hilfe;
+                        // wieder eingeschaltet: auch die Einfuehrungen noch einmal
+                        e.hilfe_gelesen.clear();
+                    });
+                }
                 if breit > 960.0 {
                     let z = zustand;
                     speicher_anzeige(ui, "RAM", z.modell_ram, z.ram_gesamt - z.ram_frei, z.ram_gesamt);
@@ -322,6 +370,13 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Einfuehrung des Reiters, solange Hilfe an und noch nicht „Verstanden“
+    fn einfuehrung(&mut self, ui: &mut egui::Ui, reiter: &str) {
+        if self.einst.hilfe && !self.einst.hilfe_gelesen.iter().any(|r| r == reiter) && hilfe::einfuehrung(ui, reiter) {
+            self.einst = konfig::einstellungen_aendern(|e| e.hilfe_gelesen.push(reiter.to_string()));
+        }
     }
 
     /// Die Hauptreiter mit dem Zustand, der unter ihrem Namen steht
@@ -333,13 +388,25 @@ impl App {
             (true, false) => stand(Ton::Warnung, format!("lädt {} %", z.fortschritt), None),
             _ => stand(Ton::Aus, "keins geladen".into(), None),
         };
-        let dienst = |an: bool, update| stand(if an { Ton::Gut } else { Ton::Aus }, if an { "läuft" } else { "gestoppt" }.into(), update);
+        let dienst = |an: bool, da: bool, update| match (an, da) {
+            (true, _) => stand(Ton::Gut, "läuft".into(), update),
+            (false, true) => stand(Ton::Aus, "gestoppt".into(), update),
+            (false, false) => ReiterStand { ton: None, text: "nicht installiert".into(), update: None },
+        };
         let llamacpp = ReiterStand { ton: None, text: self.llamacpp.version(), update: self.llamacpp.update() };
         [
             (Ansicht::Modelle, "Modelle", modell),
             (Ansicht::LlamaCpp, "llama.cpp", llamacpp),
-            (Ansicht::Dienst(Dienst::LiteLLM), "LiteLLM", dienst(litellm::pid().is_some(), self.dienste.litellm_update())),
-            (Ansicht::Dienst(Dienst::ComfyUI), "ComfyUI", dienst(self.dienste.comfy_an(), None)),
+            (
+                Ansicht::Dienst(Dienst::LiteLLM),
+                "LiteLLM",
+                dienst(litellm::pid().is_some(), litellm::eingerichtet(), self.dienste.litellm_update()),
+            ),
+            (
+                Ansicht::Dienst(Dienst::ComfyUI),
+                "ComfyUI",
+                dienst(self.dienste.comfy_an(), comfy::eingerichtet(), self.dienste.comfy_update()),
+            ),
         ]
     }
 
@@ -347,14 +414,16 @@ impl App {
         // unten fest: was fuer alle Modelle gilt
         egui::Panel::bottom("liste_fuss").show_separator_line(false).frame(egui::Frame::new().inner_margin(8)).show(ui, |ui| {
             let mut auto = weiche::auto_laden();
-            let hilfe = "An: Verlangt OpenCode oder ein anderes Programm ein Modell, wird es geladen oder gewechselt; laufende Antworten \
-                         werden vorher fertig. Auch Bilder sind dann möglich.\n\
-                         Aus (z. B. beim Spielen): Anfragen laden nichts, nur das schon geladene Modell antwortet.";
-            if schalter(ui, &mut auto, "Bei Anfragen laden").on_hover_text(hilfe).changed() {
-                weiche::auto_laden_setzen(auto, &self.z);
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if schalter(ui, &mut auto, "Bei Anfragen laden").changed() {
+                    weiche::auto_laden_setzen(auto, &self.z);
+                }
+                hilfe::info(ui, "Bei Anfragen laden");
+            });
             ui.horizontal(|ui| {
                 hinweis(ui, "Entladen nach");
+                hilfe::info(ui, "Entladen nach");
                 let wahl = [(0, "nie"), (10, "10 Minuten"), (30, "30 Minuten"), (60, "1 Stunde"), (180, "3 Stunden")];
                 let mut min = self.einst.entladen_nach_min;
                 let text = wahl.iter().find(|w| w.0 == min).map_or_else(|| format!("{min} Minuten"), |w| w.1.to_string());
@@ -369,10 +438,18 @@ impl App {
             })
             .response
             .on_hover_text("Kommt so lange keine Anfrage, gibt das Modell den Grafikspeicher frei. Ebenso ComfyUI nach dem letzten Bild.");
-            if knopf(ui, true, Some(symbol::SUCHEN), "Modelle suchen").on_hover_text("neue GGUF-Dateien in die Liste aufnehmen").clicked() {
-                let funde = konfig::bibliothek_durchsuchen(&self.daten.modelle);
-                self.bibliothek = Some(funde.into_iter().map(|p| (p, false)).collect());
-            }
+            ui.horizontal(|ui| {
+                if knopf(ui, true, Some(symbol::SUCHEN), "Modelle suchen")
+                    .on_hover_text("neue GGUF-Dateien in die Liste aufnehmen")
+                    .clicked()
+                {
+                    self.modelle_suchen();
+                }
+                let ordner = format!("Modellordner ändern\n{}", konfig::modell_ordner().display());
+                if symbolknopf(ui, self.ordner.frei(), symbol::ORDNER, &ordner).clicked() {
+                    self.ordner.oeffnen(ordner::Zweck::Modelle);
+                }
+            });
         });
         let mut wahl = None;
         egui::ScrollArea::vertical().id_salt("liste_scroll").auto_shrink([false, false]).show(ui, |ui| {

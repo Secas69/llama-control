@@ -1,11 +1,13 @@
 //! ComfyUI: Bildmodelle (bilder.json), Start und Ende des Dienstes, Bilder rechnen.
 
 use crate::kern::{Art, Geteilt};
-use crate::prozess::Dienstprozess;
-use crate::{konfig, netz};
+use crate::laden::{self, Paket};
+use crate::prozess::{self, Dienstprozess};
+use crate::vorgang::Vorgang;
+use crate::{konfig, netz, system};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -100,6 +102,148 @@ pub fn bilder_speichern(b: &BildEinstellungen) -> Result<(), String> {
     konfig::json_speichern(&bilder_pfad(), b)
 }
 
+/// Bildmodelle, die andere Programme sehen: nur, wenn ComfyUI eingerichtet ist
+pub fn angebotene_modelle() -> Vec<BildModell> {
+    let b = bilder_laden();
+    if b.comfy_ordner.is_empty() { Vec::new() } else { b.bildmodelle }
+}
+
+// ---------------------------------------------------------------- Installation und Version
+
+const REPO: &str = "Comfy-Org/ComfyUI";
+/// Archiv, entpackte Dateien und etwas Luft; ohne Bildmodelle
+const PLATZ_GB: u64 = 14;
+
+/// Neueste Fassung auf GitHub
+#[derive(Debug, Clone)]
+pub struct Fassung {
+    pub version: String,
+    pub datum: String,
+    pub seite: String,
+    /// portable Fassung fuer NVIDIA; None, wenn es fuer diesen PC keine gibt
+    pub paket: Option<Paket>,
+}
+
+fn python(ordner: &Path) -> PathBuf {
+    ordner.join("python_embeded").join("python.exe")
+}
+
+/// Ist das ein Ordner von ComfyUI portable?
+fn ist_portable(ordner: &Path) -> bool {
+    python(ordner).is_file() && ordner.join("ComfyUI").join("main.py").is_file()
+}
+
+pub fn eingerichtet() -> bool {
+    let o = bilder_laden().comfy_ordner;
+    !o.is_empty() && ist_portable(Path::new(&o))
+}
+
+/// Version aus comfyui_version.py
+pub fn version_installiert() -> Option<String> {
+    let pfad = Path::new(&bilder_laden().comfy_ordner).join("ComfyUI").join("comfyui_version.py");
+    version_lesen(&std::fs::read_to_string(pfad).ok()?)
+}
+
+fn version_lesen(text: &str) -> Option<String> {
+    let zeile = text.lines().find(|z| z.trim_start().starts_with("__version__"))?;
+    Some(zeile.split('"').nth(1)?.to_string())
+}
+
+pub fn neueste_fassung() -> Result<Fassung, String> {
+    let r = laden::github(REPO, "releases/latest")?;
+    let text = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // CUDA 12 ist fuer aeltere Treiber; ohne NVIDIA-Karte waehlt man besser selbst
+    let name = system::cuda_version()
+        .map(|v| if v >= 13 { "ComfyUI_windows_portable_nvidia.7z" } else { "ComfyUI_windows_portable_nvidia_cu126.7z" });
+    Ok(Fassung {
+        version: text("tag_name").trim_start_matches('v').to_string(),
+        datum: text("published_at").chars().take(10).collect(),
+        seite: text("html_url"),
+        paket: laden::pakete(&r).into_iter().find(|p| Some(p.name.as_str()) == name),
+    })
+}
+
+/// Vorhandenes ComfyUI benutzen; auch der Ordner darueber oder darunter wird erkannt
+pub fn uebernehmen(pfad: &Path) -> Result<String, String> {
+    let kandidaten = [pfad.to_path_buf(), pfad.join("ComfyUI_windows_portable"), pfad.parent().map(Path::to_path_buf).unwrap_or_default()];
+    let ordner = kandidaten
+        .into_iter()
+        .find(|p| ist_portable(p))
+        .ok_or_else(|| format!("In {} liegt kein ComfyUI portable (gesucht: python_embeded und ComfyUI\\main.py).", pfad.display()))?;
+    let mut b = bilder_laden();
+    b.comfy_ordner = ordner.to_string_lossy().into_owned();
+    bilder_speichern(&b)?;
+    Ok(format!("ComfyUI {} in {} wird benutzt.", version_installiert().unwrap_or_default(), ordner.display()))
+}
+
+/// Portable Fassung laden und nach `ziel`\ComfyUI_windows_portable entpacken
+pub fn installieren(ziel: &Path, v: &Vorgang) -> Result<String, String> {
+    if ist_portable(&ziel.join("ComfyUI_windows_portable")) {
+        return uebernehmen(ziel);
+    }
+    let f = neueste_fassung()?;
+    let paket =
+        f.paket.ok_or("Automatisch geht das nur mit einer NVIDIA-Karte. Für andere Karten gibt es Pakete auf der Release-Seite.")?;
+    if let Some(frei) = system::platz_gb(ziel).filter(|g| *g < PLATZ_GB) {
+        return Err(format!("Auf dem Laufwerk sind nur {frei} GB frei, nötig sind etwa {PLATZ_GB} GB."));
+    }
+    v.schritt(format!("ComfyUI {} wird geladen …", f.version));
+    let archiv = laden::holen(&paket, &konfig::daten_ordner().join("updates"), &|g, t| v.fortschritt(g, t))?;
+    v.schritt(format!("ComfyUI {} wird entpackt …", f.version));
+    laden::siebenz_entpacken(&archiv, ziel, &|g, t| v.fortschritt(g, t)).map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
+    let _ = std::fs::remove_file(archiv);
+    uebernehmen(ziel)?;
+    Ok(format!("ComfyUI {} ist installiert. Es fehlen noch die Bildmodelle, siehe Reiter „Bildmodelle“.", f.version))
+}
+
+/// Aktualisieren mit dem Updater, den ComfyUI mitbringt (stabile Fassung, legt einen Sicherungszweig an)
+pub fn aktualisieren(v: &Vorgang, z: &Geteilt) -> Result<String, String> {
+    let b = bilder_laden();
+    if pid().is_none() && erreichbar(&b.comfy_url) {
+        return Err("ComfyUI läuft außerhalb von Llama Control. Bitte dort beenden und noch einmal versuchen.".into());
+    }
+    beenden();
+    let ordner = Path::new(&b.comfy_ordner);
+    let update = ordner.join("update");
+    let vorher = version_installiert().unwrap_or_default();
+    v.schritt("ComfyUI wird aktualisiert, das kann einige Minuten dauern …");
+    let lauf = |argumente: &[&str]| -> Result<(), String> {
+        let aus = system::befehl(python(ordner))
+            .args(["update.py", "..\\ComfyUI\\"])
+            .args(argumente)
+            .current_dir(&update)
+            .env("PYTHONIOENCODING", "utf-8")
+            .output()
+            .map_err(|e| format!("Der Updater startet nicht: {e}"))?;
+        if let Ok(mut log) = prozess::log_oeffnen(&log_pfad()) {
+            use std::io::Write;
+            let _ = writeln!(log, "\n===== {} ComfyUI-Update =====", system::uhrzeit());
+            let _ = log.write_all(&aus.stdout);
+            let _ = log.write_all(&aus.stderr);
+        }
+        if aus.status.success() { Ok(()) } else { Err("Das Update ist gescheitert, siehe Reiter „Protokoll“.".into()) }
+    };
+    lauf(&["--stable"])?;
+    // der Updater hat sich selbst erneuert: wie seine .bat noch einmal mit der neuen Fassung
+    let neu = update.join("update_new.py");
+    if neu.exists() {
+        std::fs::rename(&neu, update.join("update.py")).map_err(|e| e.to_string())?;
+        lauf(&["--skip_self_update", "--stable"])?;
+    }
+    let jetzt = version_installiert().unwrap_or_default();
+    // der Updater verschweigt Fehler bei den Python-Paketen; erledigt ist es nur, wenn beide Listen gleich sind
+    let lesen = |p: PathBuf| std::fs::read(p).ok();
+    if lesen(update.join("current_requirements.txt")) != lesen(ordner.join("ComfyUI").join("requirements.txt")) {
+        return Err(format!("ComfyUI steht auf {jetzt}, aber die Python-Pakete wurden nicht vollständig aktualisiert, siehe „Protokoll“."));
+    }
+    z.lock().unwrap().log(format!("ComfyUI von {vorher} auf {jetzt} aktualisiert"), Art::Ok);
+    Ok(if vorher == jetzt {
+        format!("ComfyUI {jetzt} ist aktuell.")
+    } else {
+        format!("ComfyUI {jetzt} ist installiert (vorher {vorher}).")
+    })
+}
+
 // ---------------------------------------------------------------- Dienst
 
 pub fn log_pfad() -> PathBuf {
@@ -150,7 +294,7 @@ pub fn sicherstellen(b: &BildEinstellungen, z: &Geteilt) -> Result<(), String> {
         return Err(format!("ComfyUI antwortet nicht unter {}.", b.comfy_url));
     }
     let ordner = PathBuf::from(&b.comfy_ordner);
-    let python = ordner.join("python_embeded").join("python.exe");
+    let python = python(&ordner);
     if !python.exists() {
         return Err(format!("{} fehlt.", python.display()));
     }
@@ -297,6 +441,21 @@ fn base64_kodieren(d: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_und_ordner() {
+        let t = "# generated\n__version__ = \"0.43.2\"\n";
+        assert_eq!(version_lesen(t).as_deref(), Some("0.43.2"));
+        assert_eq!(version_lesen("x = 1"), None);
+        let o = std::env::temp_dir().join(format!("llama_control_comfy_{}", std::process::id()));
+        assert!(!ist_portable(&o));
+        for (ordner, datei) in [("python_embeded", "python.exe"), ("ComfyUI", "main.py")] {
+            std::fs::create_dir_all(o.join(ordner)).unwrap();
+            std::fs::write(o.join(ordner).join(datei), "").unwrap();
+        }
+        assert!(ist_portable(&o));
+        std::fs::remove_dir_all(&o).unwrap();
+    }
 
     #[test]
     fn kodierungen() {

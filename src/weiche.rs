@@ -8,7 +8,7 @@
 use crate::comfy::{self, Auftrag};
 use crate::kern::{Art, Befehl, Geteilt};
 use crate::konfig::{self, Modell};
-use crate::{litellm, nutzung, plan};
+use crate::{litellm, nutzung, plan, system};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -23,11 +23,7 @@ static GPU_SPERRE: Mutex<()> = Mutex::new(());
 static LETZTES_BILD: Mutex<Option<Instant>> = Mutex::new(None);
 /// Kopfzeile, mit der LiteLLM seine Verbrauchsmeldungen ausweist; der Schluessel gilt bis zum Programmende
 pub const MELDE_KOPF: &str = "x-llama-control";
-pub static MELDE_SCHLUESSEL: LazyLock<String> = LazyLock::new(|| {
-    use std::hash::{BuildHasher, Hasher};
-    let zufall = || std::collections::hash_map::RandomState::new().build_hasher().finish();
-    format!("{:016x}{:016x}", zufall(), zufall())
-});
+pub static MELDE_SCHLUESSEL: LazyLock<String> = LazyLock::new(|| system::zufall_hex(16));
 /// Antworten, die der llama-server gerade ueber die Weiche schreibt
 static ANTWORTEN: Laufende = Laufende::neu();
 /// so lange wartet ein Wechsel hoechstens auf laufende Antworten
@@ -189,7 +185,7 @@ fn modellliste() -> Value {
             })
         })
         .collect();
-    for b in comfy::bilder_laden().bildmodelle {
+    for b in comfy::angebotene_modelle() {
         liste.push(json!({"id": b.id, "object": "model", "owned_by": "llama-control", "name": b.name, "mode": "image_generation"}));
     }
     json!({"object": "list", "data": liste})

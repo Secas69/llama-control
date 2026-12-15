@@ -21,7 +21,7 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
   OpenCode see local models, cloud providers and image models in one list. Everything is set up with forms, not config files.
 - **Shows what you use.** Requests and tokens per day and model. Only numbers are stored, never your conversations.
 - **Generates images** through ComfyUI. The language model is unloaded first and ComfyUI is started when needed.
-- **Keeps llama.cpp up to date** with one click, including the list of changes.
+- **Installs and updates llama.cpp, LiteLLM and ComfyUI** with one click.
 - **Can be controlled by AI agents** through a built-in MCP server.
 
 ![Usage per day and model](docs/usage.png)
@@ -32,44 +32,36 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
 
 - Windows 10 or 11
 - An NVIDIA GPU (memory planning reads NVML; updates fetch the CUDA build of llama.cpp)
-- A llama.cpp Windows build (`llama-server.exe`)
-- Optional: LiteLLM in a Python venv, ComfyUI portable
+- Disk space: about 1 GB for llama.cpp, 1 GB for LiteLLM, 14 GB for ComfyUI, plus your models
 
 ## Getting started
 
 1. Download the zip from the [latest release](https://github.com/viktoschi/llama-control/releases/latest) and unpack it into
-   its own folder. The app keeps its settings next to the exe.
-2. Windows may warn about an unknown publisher, because the exe is not signed. A SHA-256 file is included with every release.
-3. Create `einstellungen.json` next to the exe and enter your folders:
+   its own folder. Everything the app installs goes below this folder unless you choose another one.
+2. Start `LlamaControl.exe`. Windows may warn about an unknown publisher, because the exe is not signed. A SHA-256 file is
+   included with every release.
+3. Follow the setup:
 
-   ```json
-   {
-     "llama_ordner": "C:\\llama.cpp",
-     "modell_ordner": "C:\\models"
-   }
-   ```
+| Step | What happens |
+|---|---|
+| llama.cpp | Downloads the build that fits your GPU driver, including the CUDA runtime (Vulkan without an NVIDIA GPU) |
+| Models | Put GGUF files into the `modelle` folder or pick your own, then search. Image and embedding files are skipped |
+| LiteLLM, optional | Installs the recommended version with its own Python. Nothing needs to be installed beforehand |
+| ComfyUI, optional | Downloads the portable build for NVIDIA cards, or uses one you already have |
 
-4. Start `LlamaControl.exe`, click **Modelle suchen** (find models), tick your GGUF files and press **Starten** (start).
+Every GitHub download is checked against its SHA-256 checksum. Each step also accepts an existing installation.
+
+New to local models? Info icons explain every setting in plain language with a recommendation, and each tab has a short
+introduction. The **?** button in the header turns this help off and on. Once a model is running, **Im Browser chatten** opens
+the chat page that comes with llama.cpp.
 
 Closing the window keeps the app running in the notification area. Right-click the icon to quit.
 
-### LiteLLM (optional)
+### Updates
 
-Create a venv in the `litellm` folder next to the exe and choose a master key:
-
-```powershell
-python -m venv litellm\venv
-```
-
-```powershell
-litellm\venv\Scripts\python -m pip install "litellm[proxy]"
-```
-
-Enter the key as `LITELLM_MASTER_KEY` on the **Schlüssel** (keys) tab, then start LiteLLM. Point your tool to
-`http://127.0.0.1:4000` and use the same key.
-
-Updates are recommended only after a version has been on PyPI for 7 days. After each update the venv is checked for unknown
-`.pth` files, the way the compromised releases of March 2026 spread. If one is found, LiteLLM stays off.
+The app looks for new versions of llama.cpp, LiteLLM and ComfyUI at startup and once a day. It installs only when you click.
+LiteLLM versions are recommended after 7 days on PyPI. After each LiteLLM update the venv is checked for unknown `.pth` files,
+the way the compromised releases of March 2026 spread. If one is found, LiteLLM stays off.
 
 ## Endpoints
 
@@ -98,7 +90,7 @@ Tools cover status, models, memory plan, profiles, start, switch, stop, logs and
 
 ## Privacy
 
-- Everything runs on your PC. The app connects to the internet only to check GitHub and PyPI for updates, to download them,
+- Everything runs on your PC. The app connects to the internet only to check GitHub and PyPI for updates, to download what you install,
   and to reach the cloud providers you add.
 - API keys stay in `litellm\.env` or in your Windows user variables.
 - The usage file contains model names and counts, no text.
