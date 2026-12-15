@@ -57,12 +57,15 @@ fn werkzeuge() -> Value {
 struct Arbeitsordner {
     /// aufgeloest, ohne Verknuepfungen
     wurzel: PathBuf,
+    /// so, wie er angegeben wurde; kann anders heissen (Kurzname wie RUNNER~1, Verknuepfung)
+    angegeben: PathBuf,
 }
 
 impl Arbeitsordner {
     fn oeffnen(ordner: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(ordner).map_err(|e| e.to_string())?;
-        Ok(Arbeitsordner { wurzel: ordner.canonicalize().map_err(|e| e.to_string())? })
+        let angegeben = std::path::absolute(ordner).map_err(|e| e.to_string())?;
+        Ok(Arbeitsordner { wurzel: ordner.canonicalize().map_err(|e| e.to_string())?, angegeben })
     }
 
     /// Der einzige Weg von einer Angabe des Modells zu einer Datei
@@ -70,11 +73,15 @@ impl Arbeitsordner {
         let verboten = || format!("Not allowed: {angabe} is outside the working folder.");
         let mut rest = angabe.trim().replace('/', "\\");
         // ganze Pfade sind recht, solange sie in den Ordner zeigen
-        let wurzel = self.wurzel.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        if rest.get(..wurzel.len()).is_some_and(|a| a.eq_ignore_ascii_case(&wurzel))
-            && matches!(rest.as_bytes().get(wurzel.len()), None | Some(b'\\'))
-        {
-            rest = rest[wurzel.len()..].trim_start_matches('\\').to_string();
+        for wurzel in [&self.wurzel, &self.angegeben] {
+            let wurzel = wurzel.to_string_lossy();
+            let wurzel = wurzel.trim_start_matches(r"\\?\").trim_end_matches('\\');
+            if rest.get(..wurzel.len()).is_some_and(|a| a.eq_ignore_ascii_case(wurzel))
+                && matches!(rest.as_bytes().get(wurzel.len()), None | Some(b'\\'))
+            {
+                rest = rest[wurzel.len()..].trim_start_matches('\\').to_string();
+                break;
+            }
         }
         // ein Doppelpunkt stuende fuer ein Laufwerk oder einen versteckten Datenstrom
         let erlaubt = |c: Component| matches!(c, Component::Normal(_) | Component::CurDir);
