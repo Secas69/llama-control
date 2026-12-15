@@ -12,26 +12,15 @@ impl Dienste {
         if self.comfy.laeuft() {
             hinweis(ui, "ComfyUI läuft gerade. Änderungen gelten ab dem nächsten Start.");
         }
-        let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
         karte(ui, |ui| {
             titel_einfach(ui, "Ordner und Adresse");
-            zeile(ui, "Modellordner", |ui| {
-                pfadtext(ui, &b.modelle_pfad(), 230.0);
-                if knopf(ui, self.ordner.frei(), Some(symbol::ORDNER), "Ändern").clicked() {
-                    self.ordner.oeffnen(Zweck::ComfyModelle);
-                }
-                if !b.modell_ordner.is_empty() && knopf(ui, true, None, "Standard").clicked() {
-                    b.modell_ordner.clear();
-                    *geaendert = true;
-                }
-            });
-            if !b.modelle_pfad().is_dir() {
-                meldung(ui, Ton::Fehler, "Diesen Ordner gibt es nicht.");
-            }
+            self.modellordner(ui);
+            let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
             zeile(ui, "Adresse von ComfyUI", |ui| {
                 *geaendert |= textfeld(ui, &mut b.comfy_url, 420.0, "http://127.0.0.1:8188").changed();
             });
         });
+        let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
         karte(ui, |ui| {
             titel_einfach(ui, "Speicher und Anzeige");
             *geaendert |= haeufige(ui, &mut b.comfy_argumente);
@@ -39,11 +28,36 @@ impl Dienste {
         karte(ui, |ui| *geaendert |= alle(ui, b));
     }
 
-    /// Gewaehlter Modellordner; gilt nach „Speichern“
+    /// Zeile mit dem Ordner der Bildmodelle
+    fn modellordner(&mut self, ui: &mut egui::Ui) {
+        let b = self.entwuerfe.comfy.bearbeiten().0;
+        let (pfad, eigener) = (b.modelle_pfad(), !b.modell_ordner.is_empty());
+        let frei = self.ordner.frei() && self.litellm.vorgang.frei();
+        zeile(ui, "Modellordner", |ui| {
+            pfadtext(ui, &pfad, 230.0);
+            if knopf(ui, frei, Some(symbol::ORDNER), "Ändern").clicked() {
+                self.ordner.oeffnen(Zweck::ComfyModelle);
+            }
+            let hilfe = "wieder der Ordner „models“ in ComfyUI";
+            if eigener && knopf(ui, frei, None, "Standard").on_hover_text(hilfe).clicked() {
+                self.comfy_modelle_gewaehlt(String::new());
+            }
+        });
+        if !pfad.is_dir() {
+            meldung(ui, Ton::Fehler, "Diesen Ordner gibt es nicht.");
+        }
+    }
+
+    /// Gewaehlter Modellordner; gilt sofort, ausser es gibt daneben schon Ungespeichertes
     pub fn comfy_modelle_gewaehlt(&mut self, ordner: String) {
+        let nur_der_ordner = !self.entwuerfe.geaendert();
         let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
         b.modell_ordner = ordner;
         *geaendert = true;
+        self.comfy.dateien_vergessen();
+        if nur_der_ordner {
+            self.speichern();
+        }
     }
 }
 

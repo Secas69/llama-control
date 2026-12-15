@@ -1,7 +1,7 @@
 //! ComfyUI: Kopf mit Start und Stopp, Uebersicht, Version und Installation.
 
-use super::Dienste;
 use super::bildmodelle::Modelldateien;
+use super::{Dienste, Reiter};
 use crate::comfy::{self, Fassung};
 use crate::kern::{Art, Geteilt};
 use crate::threads::{self, sperren};
@@ -151,7 +151,15 @@ impl Dienste {
             if ordnerzeile(ui, "Ordner", Path::new(&b.comfy_ordner), frei) {
                 self.ordner.oeffnen(Zweck::ComfyUI);
             }
-            zeile(ui, "Modellordner", |ui| pfadtext(ui, &b.modelle_pfad(), 0.0));
+            // aendern nur an einer Stelle: bei den Startoptionen
+            let aendern = zeile(ui, "Modellordner", |ui| {
+                pfadtext(ui, &b.modelle_pfad(), 170.0);
+                knopf(ui, true, Some(symbol::ORDNER), "Startoptionen").on_hover_text("Den Modellordner dort ändern").clicked()
+            });
+            if aendern {
+                self.reiter = Reiter::Startoptionen;
+                self.auffrischen();
+            }
         });
     }
 

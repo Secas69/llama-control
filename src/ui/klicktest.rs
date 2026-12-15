@@ -245,7 +245,16 @@ fn comfy_formulare(p: &mut Probe) {
     comfy::uebernehmen(&konfig::daten_ordner()).unwrap();
 
     p.klick("ComfyUI");
-    p.klick("Startoptionen");
+    p.klick("Startoptionen"); // der Knopf in der Uebersicht, er steht unter dem Reiter
+    assert!(p.sichtbar("Alle Optionen"));
+    // gewaehlt gilt der Modellordner sofort
+    p.app.dienste.comfy_modelle_gewaehlt(loras.to_string_lossy().into_owned());
+    p.warten_auf("Standard");
+    p.warten_auf("Gespeichert.");
+    assert_eq!(einstellungen().modell_ordner, loras.to_string_lossy());
+    p.klick("Standard");
+    p.warten_auf("Gespeichert.");
+    assert!(einstellungen().modell_ordner.is_empty() && !p.sichtbar("nicht gespeichert"));
     p.klick("Minimal");
     p.klick("Bild schon beim Rechnen zeigen");
     p.speichern();
