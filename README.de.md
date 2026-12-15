@@ -65,7 +65,7 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
 - **Startmodelle:** Wer noch kein Modell hat, lädt beim ersten Start oder unter „Modelle suchen“ mit einem Klick MiniCPM5 1B (0,7 GB)
   oder 2B (1,6 GB) von Hugging Face, mit fester Prüfsumme und den Werten des Herstellers.
-- **Dateien im Chat:** aus (ab Werk), nur lesen, oder lesen und ändern samt Befehlen (`--tools`). Keine Grenze auf einen Ordner; der Chat
+- **Agent-Modus:** Im Chat darf das Modell Dateien lesen oder alles, also auch Dateien ändern und Befehle ausführen (`--tools`). Ab Werk aus. Keine Grenze auf einen Ordner; der Chat
   fragt vor jedem Zugriff.
 - **Websuche im Chat:** Der Schalter links gibt dem Chat im Browser die Suche von Exa, ohne Konto und ohne Einrichtung. Ab Werk
   aus, denn die Suchanfragen verlassen den PC. llama-server startet dafür `LlamaControl.exe --websuche` als MCP-Server.

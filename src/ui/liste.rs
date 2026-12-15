@@ -51,9 +51,9 @@ impl App {
             hilfe::info(ui, "Websuche im Chat");
         });
         ui.horizontal(|ui| {
-            hinweis(ui, "Dateien im Chat");
-            hilfe::info(ui, "Dateien im Chat");
-            let wahl = [("aus", "aus"), ("lesen", "nur lesen"), ("alles", "lesen und ändern")];
+            hinweis(ui, "Agent-Modus");
+            hilfe::info(ui, "Agent-Modus");
+            let wahl = [("aus", "aus"), ("lesen", "darf lesen"), ("alles", "darf alles")];
             let mut dateien = self.einst.dateien.clone();
             let anzeige = wahl.iter().find(|w| w.0 == dateien).map_or("aus", |w| w.1);
             if klappliste(ui, "dateien", 130.0, &mut dateien, anzeige, wahl.map(|(w, text)| (w.to_string(), text.to_string()))) {
