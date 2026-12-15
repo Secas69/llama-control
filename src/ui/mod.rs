@@ -346,6 +346,22 @@ impl App {
             if schalter(ui, &mut auto, "Bei Anfragen laden").on_hover_text(hilfe).changed() {
                 weiche::auto_laden_setzen(auto, &self.z);
             }
+            ui.horizontal(|ui| {
+                hinweis(ui, "Entladen nach");
+                let wahl = [(0, "nie"), (10, "10 Minuten"), (30, "30 Minuten"), (60, "1 Stunde"), (180, "3 Stunden")];
+                let mut min = self.einst.entladen_nach_min;
+                let text = wahl.iter().find(|w| w.0 == min).map_or_else(|| format!("{min} Minuten"), |w| w.1.to_string());
+                egui::ComboBox::from_id_salt("entladen").selected_text(text).width(130.0).show_ui(ui, |ui| {
+                    for (w, text) in wahl {
+                        ui.selectable_value(&mut min, w, text);
+                    }
+                });
+                if min != self.einst.entladen_nach_min {
+                    self.einst = konfig::einstellungen_aendern(|e| e.entladen_nach_min = min);
+                }
+            })
+            .response
+            .on_hover_text("Kommt so lange keine Anfrage, gibt das Modell den Grafikspeicher frei. Ebenso ComfyUI nach dem letzten Bild.");
             if knopf(ui, true, Some(symbol::SUCHEN), "Modelle suchen").on_hover_text("neue GGUF-Dateien in die Liste aufnehmen").clicked() {
                 let funde = konfig::bibliothek_durchsuchen(&self.daten.modelle);
                 self.bibliothek = Some(funde.into_iter().map(|p| (p, false)).collect());

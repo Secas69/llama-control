@@ -39,6 +39,8 @@ pub struct Zustand {
     pub modell_gpu: f64,
     pub tok_prompt: f64,
     pub tok_ausgabe: f64,
+    /// Sekunden, bis das unbenutzte Modell entladen wird (None = wird es nicht)
+    pub entladen_in: Option<u64>,
     pub protokoll: VecDeque<(String, Art)>,
     pub befehl: String,
     pub api_meldung: Option<String>,
@@ -102,6 +104,9 @@ pub struct Kern {
     aktiv: Option<(String, Profil)>,
     zuletzt: Option<(String, Profil)>,
     gemessen: bool,
+    /// letzte Anfrage und der Tokenzaehler dabei
+    benutzt: Instant,
+    zaehler: f64,
     gpu_basis: f64,
     agent: ureq::Agent,
     weckruf: Box<dyn Fn() + Send>,
@@ -122,6 +127,8 @@ pub fn starten(weckruf: Box<dyn Fn() + Send>) -> (Geteilt, Sender<Befehl>) {
         aktiv: None,
         zuletzt: None,
         gemessen: true,
+        benutzt: Instant::now(),
+        zaehler: 0.0,
         gpu_basis: 0.0,
         agent: netz::agent_lokal(Duration::from_millis(1200)),
         weckruf,
@@ -257,7 +264,7 @@ impl Kern {
             return (false, m);
         }
         let Some(server) = system::llama_server_finden() else {
-            let m = format!("llama-server.exe nicht gefunden unter {}.", konfig::LLAMA_ORDNER);
+            let m = format!("llama-server.exe nicht gefunden unter {}.", konfig::llama_ordner().display());
             self.log(&m, Art::Fehler);
             return (false, m);
         };
@@ -288,7 +295,7 @@ impl Kern {
         };
         let fehler_datei = datei.try_clone().ok();
         let mut c = system::befehl(&server);
-        c.args(&args).current_dir(konfig::LLAMA_ORDNER).stdin(Stdio::null()).stdout(Stdio::from(datei));
+        c.args(&args).current_dir(konfig::llama_ordner()).stdin(Stdio::null()).stdout(Stdio::from(datei));
         if let Some(f) = fehler_datei {
             c.stderr(Stdio::from(f));
         }
@@ -415,11 +422,20 @@ impl Kern {
 
         // Leistung (llama-server mit --metrics)
         let (mut tp, mut ta) = (0.0, 0.0);
-        if bereit && let Some((200, t)) = self.get_text(port, "/metrics") {
+        let metriken = if bereit { self.get_text(port, "/metrics").filter(|(code, _)| *code == 200) } else { None };
+        if metriken.is_none() {
+            self.benutzt = Instant::now(); // ohne Zahlen nie als unbenutzt ansehen
+        }
+        if let Some((_, t)) = metriken {
             let wert =
                 |name: &str| -> f64 { t.lines().find_map(|z| z.strip_prefix(name).and_then(|w| w.trim().parse().ok())).unwrap_or(0.0) };
             let (pn, ps) = (wert("llamacpp:prompt_tokens_total "), wert("llamacpp:prompt_seconds_total "));
             let (an, as_) = (wert("llamacpp:tokens_predicted_total "), wert("llamacpp:tokens_predicted_seconds_total "));
+            // auch Anfragen direkt an den llama-server zaehlen als Benutzung
+            if wert("llamacpp:requests_processing ") > 0.0 || pn + an != self.zaehler {
+                self.zaehler = pn + an;
+                self.benutzt = Instant::now();
+            }
             tp = if ps > 0.0 { pn / ps } else { wert("llamacpp:prompt_tokens_seconds ") };
             ta = if as_ > 0.0 { an / as_ } else { wert("llamacpp:predicted_tokens_seconds ") };
         }
@@ -427,6 +443,7 @@ impl Kern {
         // nach dem ersten "bereit" die Puffer aus dem Protokoll merken
         if bereit && !self.gemessen {
             self.gemessen = true;
+            self.benutzt = Instant::now();
             if let Some((id, profil)) = &self.aktiv {
                 if let Ok(t) = std::fs::read_to_string(log_pfad())
                     && let Some((m, kv, rechen)) = plan::protokoll_auswerten(&t)
@@ -460,6 +477,18 @@ impl Kern {
             }
         }
 
+        // nur Modelle, die diese Steuerung selbst gestartet hat
+        let grenze = konfig::einstellungen_laden().entladen_nach_min as u64 * 60;
+        let mut entladen_in = None;
+        if bereit && grenze > 0 && self.aktiv.is_some() {
+            let rest = grenze.saturating_sub(self.benutzt.elapsed().as_secs());
+            if rest > 0 {
+                entladen_in = Some(rest);
+            } else if self.entladen(&anzeige, grenze / 60) {
+                return;
+            }
+        }
+
         let mut z = self.z.lock().unwrap();
         let vorher = (z.laeuft, z.bereit, z.modell_id.clone(), z.fortschritt);
         z.laeuft = laeuft;
@@ -479,12 +508,32 @@ impl Kern {
         z.modell_gpu = modell_gpu;
         z.tok_prompt = tp;
         z.tok_ausgabe = ta;
+        z.entladen_in = entladen_in;
         if vorher != (z.laeuft, z.bereit, z.modell_id.clone(), z.fortschritt) {
             z.stand += 1;
         }
         if !laeuft {
             self.gestartet = None;
         }
+    }
+
+    /// Unbenutztes Modell entladen; false, wenn gerade doch eine Anfrage kommt
+    fn entladen(&mut self, name: &Option<String>, minuten: u64) -> bool {
+        // haelt die Weiche an, damit keine Anfrage zwischen Pruefung und Ende rutscht
+        let Some(_ruhe) = crate::weiche::ruhe() else { return false };
+        self.log(format!("{} wird nach {minuten} Minuten ohne Anfrage entladen", name.as_deref().unwrap_or("Das Modell")), Art::Info);
+        if !self.stopp().0 {
+            self.benutzt = Instant::now(); // nicht alle zwei Sekunden erneut versuchen
+            return false;
+        }
+        let mut z = self.z.lock().unwrap();
+        z.laeuft = false;
+        z.bereit = false;
+        z.modell_id = None;
+        z.modell_name = None;
+        z.entladen_in = None;
+        z.stand += 1;
+        true
     }
 
     fn lade_fortschritt(&self) -> u8 {

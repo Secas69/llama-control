@@ -70,7 +70,7 @@ impl Default for BildEinstellungen {
         };
         BildEinstellungen {
             comfy_url: "http://127.0.0.1:8188".into(),
-            comfy_ordner: r"D:\ai\ComfyUI_windows_portable".into(),
+            comfy_ordner: String::new(),
             comfy_argumente: vec![
                 "-s".into(),
                 r"ComfyUI\main.py".into(),
@@ -119,6 +119,14 @@ pub fn beenden() {
 /// Antwortet ComfyUI unter dieser Adresse (egal, wer es gestartet hat)?
 pub fn erreichbar(url: &str) -> bool {
     netz::agent_lokal(Duration::from_secs(3)).get(&format!("{url}/system_stats")).call().is_ok_and(|r| r.status().is_success())
+}
+
+/// Rechnet ComfyUI gerade oder steht etwas in seiner Warteschlange?
+pub fn beschaeftigt() -> bool {
+    let url = format!("{}/queue", bilder_laden().comfy_url);
+    let Ok(r) = netz::agent_lokal(Duration::from_secs(3)).get(&url).call() else { return false };
+    let v: Value = serde_json::from_str(&r.into_body().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+    ["queue_running", "queue_pending"].iter().any(|k| v.get(k).and_then(|l| l.as_array()).is_some_and(|l| !l.is_empty()))
 }
 
 /// ComfyUI soll seinen Grafikspeicher abgeben (Modelle entladen); laeuft es nicht, passiert nichts.

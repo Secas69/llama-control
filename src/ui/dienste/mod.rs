@@ -3,6 +3,7 @@
 
 mod comfy;
 mod litellm;
+mod verbrauch;
 
 use super::elemente::*;
 use super::llamacpp::{PRUEFEN_ALLE, PRUEFEN_NACH_FEHLER};
@@ -26,6 +27,7 @@ pub enum Dienst {
 enum Reiter {
     Uebersicht,
     Modelle,
+    Verbrauch,
     Anbieter,
     Schluessel,
     Bildmodelle,
@@ -36,9 +38,15 @@ enum Reiter {
 impl Dienst {
     fn reiter(self) -> &'static [Reiter] {
         match self {
-            Dienst::LiteLLM => {
-                &[Reiter::Uebersicht, Reiter::Modelle, Reiter::Anbieter, Reiter::Schluessel, Reiter::Protokoll, Reiter::Konfiguration]
-            }
+            Dienst::LiteLLM => &[
+                Reiter::Uebersicht,
+                Reiter::Modelle,
+                Reiter::Verbrauch,
+                Reiter::Anbieter,
+                Reiter::Schluessel,
+                Reiter::Protokoll,
+                Reiter::Konfiguration,
+            ],
             Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Protokoll],
         }
     }
@@ -49,6 +57,7 @@ impl Reiter {
         match self {
             Reiter::Uebersicht => "Übersicht",
             Reiter::Modelle => "Modelle",
+            Reiter::Verbrauch => "Verbrauch",
             Reiter::Anbieter => "Anbieter",
             Reiter::Schluessel => "Schlüssel",
             Reiter::Bildmodelle => "Bildmodelle",
@@ -99,6 +108,8 @@ pub struct Dienste {
     installiert: Arc<Mutex<Option<String>>>,
     versionen: Arc<Mutex<Versionen>>,
     wahl_version: String,
+    /// Zeitraum im Reiter „Verbrauch“
+    verbrauch_tage: i64,
     /// laufende Hintergrundarbeit (Text) und letztes Ergebnis
     arbeit: Arc<Mutex<Option<String>>>,
     ergebnis: Arc<Mutex<Option<Ergebnis>>>,
@@ -151,6 +162,7 @@ impl Dienste {
             installiert,
             versionen,
             wahl_version: String::new(),
+            verbrauch_tage: 30,
             arbeit: Default::default(),
             ergebnis: Default::default(),
             log: None,
@@ -195,6 +207,7 @@ impl Dienste {
                 (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
                 (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &bilddienst::log_pfad()),
                 (Reiter::Modelle, _) => self.litellm_modelle(ui),
+                (Reiter::Verbrauch, _) => self.litellm_verbrauch(ui),
                 (Reiter::Anbieter, _) => self.litellm_anbieter(ui),
                 (Reiter::Schluessel, _) => self.litellm_schluessel(ui),
                 (Reiter::Bildmodelle, _) => self.comfy_bildmodelle(ui),

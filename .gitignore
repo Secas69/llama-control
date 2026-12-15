@@ -9,6 +9,7 @@ build.log
 /updates
 einstellungen.json
 messwerte.json
+nutzung.json
 *.defekt
 *.neu
 

@@ -8,7 +8,7 @@
 use crate::comfy::{self, Auftrag};
 use crate::kern::{Art, Befehl, Geteilt};
 use crate::konfig::{self, Modell};
-use crate::{litellm, plan};
+use crate::{litellm, nutzung, plan};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -19,6 +19,15 @@ use std::time::{Duration, Instant};
 
 /// immer nur ein Wechsel zwischen Sprachmodell und ComfyUI zur selben Zeit
 static GPU_SPERRE: Mutex<()> = Mutex::new(());
+/// Ende des letzten Bildes; danach gibt ComfyUI seinen Grafikspeicher nach der Ruhezeit frei
+static LETZTES_BILD: Mutex<Option<Instant>> = Mutex::new(None);
+/// Kopfzeile, mit der LiteLLM seine Verbrauchsmeldungen ausweist; der Schluessel gilt bis zum Programmende
+pub const MELDE_KOPF: &str = "x-llama-control";
+pub static MELDE_SCHLUESSEL: LazyLock<String> = LazyLock::new(|| {
+    use std::hash::{BuildHasher, Hasher};
+    let zufall = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", zufall(), zufall())
+});
 /// Antworten, die der llama-server gerade ueber die Weiche schreibt
 static ANTWORTEN: Laufende = Laufende::neu();
 /// so lange wartet ein Wechsel hoechstens auf laufende Antworten
@@ -77,6 +86,29 @@ impl Drop for Laufend<'_> {
         *self.0.zahl.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
         self.0.fertig.notify_all();
     }
+}
+
+/// Haelt die Weiche an, wenn gerade keine Antwort laeuft und nichts gewechselt wird
+pub fn ruhe() -> Option<std::sync::MutexGuard<'static, ()>> {
+    let sperre = GPU_SPERRE.try_lock().ok()?;
+    (ANTWORTEN.zahl() == 0).then_some(sperre)
+}
+
+/// Nach der Ruhezeit den Grafikspeicher zurueckholen, den ComfyUI seit dem letzten Bild der Weiche haelt
+fn comfy_ruhezeit(z: &Geteilt) {
+    let minuten = konfig::einstellungen_laden().entladen_nach_min as u64;
+    let faellig = LETZTES_BILD.lock().unwrap().is_some_and(|t| minuten > 0 && t.elapsed().as_secs() >= minuten * 60);
+    if !faellig {
+        return;
+    }
+    let Some(_ruhe) = ruhe() else { return };
+    // Bilder, die jemand in ComfyUI selbst rechnet, nicht stoeren
+    if comfy::beschaeftigt() {
+        return;
+    }
+    *LETZTES_BILD.lock().unwrap() = None;
+    comfy::freigeben();
+    z.lock().unwrap().log(format!("ComfyUI gibt nach {minuten} Minuten ohne Bild den Grafikspeicher frei"), Art::Info);
 }
 
 /// HTTP-Code und Meldung
@@ -166,6 +198,13 @@ fn modellliste() -> Value {
 
 pub fn starten(port: u16, z: Geteilt, kern: Sender<Befehl>) -> Result<(), String> {
     let server = tiny_http::Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let zr = z.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+            comfy_ruhezeit(&zr);
+        }
+    });
     std::thread::Builder::new()
         .name("weiche".into())
         .spawn(move || {
@@ -225,6 +264,15 @@ fn behandeln(mut anfrage: tiny_http::Request, z: &Geteilt, kern: &Sender<Befehl>
                 Ok(v) => json_antwort(anfrage, 200, v),
                 Err((code, e)) => fehler(anfrage, code, &e),
             }
+        }
+        ("POST", "/nutzung") => {
+            let erlaubt = anfrage.headers().iter().any(|h| h.field.equiv(MELDE_KOPF) && h.value.as_str() == MELDE_SCHLUESSEL.as_str());
+            if !erlaubt {
+                return fehler(anfrage, 403, "Nur für LiteLLM.");
+            }
+            let (_, wert) = koerper_lesen(&mut anfrage);
+            nutzung::eintragen(&wert);
+            json_antwort(anfrage, 200, json!({"ok": true}));
         }
         _ => fehler(anfrage, 404, "Unbekannter Pfad."),
     }
@@ -359,7 +407,9 @@ fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Sender<Befehl>) -> Result<
             return Err((503, format!("Sprachmodell lässt sich nicht entladen: {m}")));
         }
     }
+    *LETZTES_BILD.lock().unwrap() = Some(Instant::now());
     let daten = comfy::sicherstellen(&b, z).and_then(|()| comfy::rechnen(&b, m, &auftrag, z)).map_err(|e| (500, e))?;
+    *LETZTES_BILD.lock().unwrap() = Some(Instant::now());
     let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     Ok(json!({"created": jetzt, "data": daten}))
 }

@@ -86,6 +86,7 @@ fn behandeln(
                 "modell_name": zustand.modell_name,
                 "api_port": zustand.api_port,
                 "auto_laden": weiche::auto_laden(),
+                "entladen_in_s": zustand.entladen_in,
                 "tok_s_prompt": zustand.tok_prompt,
                 "tok_s_ausgabe": zustand.tok_ausgabe,
             }),

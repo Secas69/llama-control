@@ -27,12 +27,14 @@ const SCHRITTE: &[(&str, Ansicht, usize, bool, bool)] = &[
     ("4_llamacpp", Ansicht::LlamaCpp, 0, false, true),
     ("5_litellm_uebersicht", Ansicht::Dienst(Dienst::LiteLLM), 0, false, true),
     ("6_litellm_modelle", Ansicht::Dienst(Dienst::LiteLLM), 1, false, true),
-    ("7_litellm_anbieter", Ansicht::Dienst(Dienst::LiteLLM), 2, false, true),
-    ("8_litellm_schluessel", Ansicht::Dienst(Dienst::LiteLLM), 3, false, true),
+    ("14_litellm_verbrauch", Ansicht::Dienst(Dienst::LiteLLM), 2, false, true),
+    ("15_litellm_verbrauch_hell", Ansicht::Dienst(Dienst::LiteLLM), 2, false, false),
+    ("7_litellm_anbieter", Ansicht::Dienst(Dienst::LiteLLM), 3, false, true),
+    ("8_litellm_schluessel", Ansicht::Dienst(Dienst::LiteLLM), 4, false, true),
     ("9_comfy_uebersicht", Ansicht::Dienst(Dienst::ComfyUI), 0, false, true),
     ("10_comfy_bildmodelle", Ansicht::Dienst(Dienst::ComfyUI), 1, false, true),
     ("12_anderes_modell", Ansicht::Modelle, 2, true, true),
-    ("13_protokoll", Ansicht::Dienst(Dienst::LiteLLM), 4, false, true),
+    ("13_protokoll", Ansicht::Dienst(Dienst::LiteLLM), 5, false, true),
     ("11_litellm_modelle_hell", Ansicht::Dienst(Dienst::LiteLLM), 1, false, false),
 ];
 
@@ -51,6 +53,7 @@ pub fn beispiel(laeuft: bool) -> Zustand {
         gpu_frei: if laeuft { 676.0 } else { 23_076.0 },
         modell_gpu: if laeuft { 22_400.0 } else { 0.0 },
         tok_ausgabe: if laeuft { 108.3 } else { 0.0 },
+        entladen_in: laeuft.then_some(430),
         tok_prompt: if laeuft { 1_940.0 } else { 0.0 },
         ..Zustand::default()
     };
@@ -64,6 +67,7 @@ pub fn beispiel(laeuft: bool) -> Zustand {
 
 impl Bilderlauf {
     pub fn neu(ordner: PathBuf) -> Bilderlauf {
+        crate::nutzung::beispiel();
         Bilderlauf { ordner, beginn: Instant::now(), schritt: 0, bilder: 0, gespeichert: Default::default() }
     }
 }

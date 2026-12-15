@@ -1,0 +1,198 @@
+# Llama Control
+
+**Windows-Programm für lokale Sprachmodelle mit llama.cpp: Speicherplan vor dem Start, automatischer Modellwechsel und eine
+gemeinsame Adresse für alle Modelle.** In Rust geschrieben (egui), ohne Weboberfläche.
+
+[English version](README.md) · [Download](https://github.com/viktoschi/llama-control/releases/latest) · [MIT-Lizenz](LICENSE)
+
+![Modellansicht mit Speicherplan](docs/models.png)
+
+![Verbrauch je Tag und Modell](docs/usage.png)
+
+<sub>Beide Bilder zeigen Beispielwerte.</sub>
+
+## Einrichten
+
+1. Zip vom [neuesten Release](https://github.com/viktoschi/llama-control/releases/latest) in einen eigenen Ordner entpacken.
+   Die Einstellungen liegen neben der exe. Die exe ist nicht signiert, Windows warnt deshalb eventuell; eine SHA256-Datei liegt bei.
+2. Neben der exe `einstellungen.json` mit den eigenen Ordnern anlegen. Ohne Angabe gelten `D:\ai\llamacpp` und `D:\ai\ai_models`.
+
+   ```json
+   {
+     "llama_ordner": "C:\\llama.cpp",
+     "modell_ordner": "C:\\models"
+   }
+   ```
+
+3. `LlamaControl.exe` starten, **Modelle suchen** anklicken, GGUF-Dateien anhaken, **Starten**.
+
+Nötig sind Windows 10 oder 11, eine NVIDIA-Karte und ein Windows-Build von llama.cpp. LiteLLM (venv unter `litellm\venv`) und
+ComfyUI (portable, Ordner im Reiter ComfyUI eintragen) sind freiwillig.
+
+## Bedienen
+
+Fenster schließen = weiter im **Infobereich** neben der Uhr
+(Sonne: grün = Modell läuft, orange = lädt, grau = gestoppt). Rechtsklick dort: Start, Stopp, Neustart,
+Modell wechseln, Mit Windows starten, Dunkler Modus, Beenden. Linksklick öffnet das Fenster.
+Eine zweite Instanz holt nur das Fenster der ersten nach vorn.
+
+Das Fenster hat oben vier Reiter: **Modelle**, **llama.cpp** (Version und Update), **LiteLLM** und **ComfyUI**.
+Nach neuen Versionen von llama.cpp und LiteLLM sieht es beim Start und einmal am Tag; dann steht unter dem Reiter „… verfügbar“.
+Unter jedem Namen steht der Zustand, rechts daneben GPU- und RAM-Belegung. Unten zeigt eine Zeile die letzte Meldung; ein Klick auf den Pfeil öffnet das Protokoll.
+
+Ist Port 8099 schon belegt (etwa von einer zweiten, alten Steuerung), zeigt Llama Control das unten rechts an.
+
+Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --versteckt`.
+
+## Funktionen
+
+- **Sampling-Empfehlung je Modell** steht in `modelle.json` unter `"sampling"` (temp, top_p, top_k, min_p,
+  presence_penalty, repeat_penalty). Neue Profile starten damit; der Knopf „Empfehlung übernehmen“ erscheint
+  nur, wenn das Feld da ist.
+- **GGUF-Kopf wird gelesen:** Gewichte, Experten (MoE), Engram (`per_layer_token_embd`), MTP, Kontext,
+  Attention-Schichten, Sliding Window (Muster je Schicht, Gemma 3 fest 5:1, Schleifen bei Inkling).
+- **Speicherplan** vor dem Start: gestapelte Balken für GPU, RAM und SSD, Ampel (passt / knapp / passt nicht).
+  Werte: Messung vom letzten Start > `kv_kib_je_token` in `modelle.json` > Schätzung aus dem GGUF.
+- **Verteilung:** automatisch, alles auf GPU oder Experten-Cache (`-cmoe --moe-cache-mib`). Die Automatik
+  legt lieber den Bildteil auf die CPU, als in den Cache-Modus zu gehen.
+- **Engram-Wahl:** alle Fassungen im Modellordner und in `engram\` (eingebaut IQ4_NL, Q5_1, Q8_0, BF16) mit
+  Größe und KLD (Unsloth), dazu Dateien aus `"engram_dateien"` in `modelle.json`; Ablage SSD (`--lazy-mode on`) oder RAM (`off`). Externe Fassung über `--ple`.
+- **Messungen:** Nach jedem Start liest die Steuerung die Puffer aus `logs\start.log` (`-lv 4`) und den
+  GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
+- **Entladen bei Ruhe:** Kommt so lange keine Anfrage wie unter „Entladen nach“ eingestellt (Standard 30 Minuten), wird das
+  Modell entladen. Gezählt werden auch Anfragen direkt an den llama-server (aus `/metrics`). Es betrifft nur Modelle, die
+  diese Steuerung gestartet hat. ComfyUI gibt nach dem letzten Bild ebenso den Grafikspeicher frei.
+- **Verbrauch:** LiteLLM meldet nach jeder Anfrage die Tokenzahlen an die Weiche (`POST /nutzung`, nur mit Schlüssel);
+  `nutzung.json` sammelt sie je Tag und Modell, ohne Texte. Anfragen an LiteLLM vorbei fehlen dort.
+- **Live:** Token/s (Prompt, Ausgabe) aus `/metrics`, RAM und GPU je Modell.
+- **Modelle suchen:** findet neue GGUFs im Modellordner (`modell_ordner` in `einstellungen.json`) und trägt sie in `modelle.json` ein.
+- **Sichere Dateien:** JSON-Dateien werden erst daneben geschrieben und dann umbenannt, ein Absturz hinterlässt also
+  keine halbe Datei. Lässt sich eine nicht lesen, steht das unten im Fenster; vor dem Überschreiben bleibt sie als
+  `.defekt` liegen.
+
+## Weiche und LiteLLM (für OpenCode & Co.)
+
+```
+OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\anbieter.json + deren /models)
+                                    ├─► Weiche 127.0.0.1:8098 ─► llama-server (lädt das verlangte Modell selbst)
+                                    └─► Weiche ─► ComfyUI (FLUX 3 Klein; Sprachmodell wird dafür entladen)
+```
+
+- **Weiche** (`src/weiche.rs`, Port `weiche_port` in `einstellungen.json`, Standard 8098): OpenAI-kompatibel.
+  `GET /v1/models` listet alle vorhandenen Modelle aus `modelle.json` mit Kontext und Fähigkeiten.
+  `POST /v1/chat/completions` lädt das verlangte Modell, wenn ein anderes läuft (`auto_wechsel`), und streamt die
+  Antwort durch. `POST /v1/images/generations` erzeugt Bilder über ComfyUI; läuft ComfyUI nicht, startet die Weiche
+  es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
+  Der Schalter „Bei Anfragen laden“ (Reiter Modelle unten links, Infobereich, `POST 8099/auto_laden?an=0`)
+  schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
+  Bildmodelle stehen in `bilder.json` (wird beim ersten Mal angelegt; LoRA und Vorspann je Eintrag möglich).
+- **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
+  Abweichungen in `modelle.json` mit `"werkzeuge": false` bzw. `"denken": false`.
+- **LiteLLM** (Unterordner `litellm\` mit eigener venv, nicht im Repo): Llama Control schreibt `litellm\config.yaml`
+  beim Start, bei „Neu einlesen“ und alle 6 Stunden und startet LiteLLM nur neu, wenn sich etwas geändert hat
+  (Log `logs\litellm.log`). Bedienung im Reiter **LiteLLM**, alles als Formular:
+  - **Übersicht:** Status, Starten/Neu starten/Anhalten, Update (Versionen von PyPI, empfohlen ab 7 Tagen Alter,
+    danach Prüfung auf fremde `.pth`-Dateien), Zugang für OpenCode.
+  - **Modelle:** Tabellen für lokale Modelle, je Anbieter und Bildmodelle: an/aus, Name in OpenCode, Art
+    (Chat/Embedding/Bild, sonst gemeldet oder am Namen erraten), Kontext (meldet der Anbieter, überschreibbar), Werkzeuge, Denken, Bilder.
+  - **Anbieter:** Name, Adresse, Schlüssel-Variable, „Modelle automatisch holen“, Vorgaben.
+  - **Schlüssel:** je Schlüssel eine Karte mit Quelle (Windows-Variable oder `.env`).
+  - **Protokoll** und die erzeugte **config.yaml** (nur lesen).
+- **Namen in LiteLLM/OpenCode:** `lokal/<anzeigename>`, `<anbieter>/<modell>`, `bild/<kennung>` – je Modell änderbar
+  (`litellm_name` in `modelle.json`, `anbieter.json`, `bilder.json`). OpenCode zeigt sie als `litellm/…`.
+- **Schlüssel:** `litellm\.env` (`LITELLM_MASTER_KEY`); eine gleichnamige Windows-Benutzervariable (z. B.
+  `OPENAI_API_KEY`) hat Vorrang und wird bei jedem Start frisch aus der Registry gelesen.
+- Reiter **ComfyUI**: Status (eigenes oder außerhalb gestartetes ComfyUI), Starten/Beenden, Grafikspeicher
+  freigeben, Protokoll, Bildmodelle als Formular mit Dateiauswahl aus den ComfyUI-Ordnern.
+- Endet die Steuerung, enden LiteLLM und ein von ihr gestartetes ComfyUI mit – auch wenn sie hart beendet wird
+  (Windows-Job-Objekt). Ein laufendes Sprachmodell bleibt an.
+
+## MCP-Schnittstelle (für KIs)
+
+`LlamaControl.exe --mcp` spricht MCP über stdio (JSON-RPC 2.0, Protokoll 2025-06-18). Eintragen in Claude Code:
+
+```
+claude mcp add --scope user llama-control -- "C:\Pfad\zu\LlamaControl.exe" --mcp
+```
+
+Werkzeuge: `status`, `modelle`, `modell_analyse`, `speicherplan` (auch mit `aenderungen`, ohne zu speichern),
+`profile`, `profil_lesen`, `profil_speichern`, `starten`, `wechseln`, `stoppen`, `neustarten` (jeweils mit
+`warten`), `protokoll`, `messwerte`, `testanfrage` (Prompt schicken, Antwort und Token/s zurück).
+
+Analysen, Pläne und Profile rechnet der MCP-Prozess selbst. Start/Stopp/Wechsel gehen an die laufende Steuerung
+(API 8099). Läuft keine, startet er sie **unsichtbar** (`--versteckt`): kein Fenster, kein Fokuswechsel, nur das
+Symbol im Infobereich. eframe zeigt Fenster nach dem ersten Bild immer an; deshalb entsteht es außerhalb des
+Bildschirms ohne Aktivierung und wird per `ShowWindow` ausgeblendet.
+
+Die Steuer-API kann dafür auch `profil` bei `/start` und `/wechsel`, dazu `/neustart` und `GET /protokoll`.
+
+## Bauen
+
+```
+bauen.cmd          (release, kopiert die exe hierher)
+bauen.cmd debug
+```
+
+Baut mit **6 Jobs und niedriger Priorität**. Mit 16 Jobs und voller Priorität ist der PC am 07.12. zweimal
+hart abgestürzt (WHEA 18, Cache Hierarchy Error am Ryzen, APIC-ID 2 und 15); dabei wurden Dateien im
+Cargo-Cache mit Null-Bytes überschrieben. Eine laufende `LlamaControl.exe` wird beim Bauen in `.alt` umbenannt und
+läuft weiter; die neue Fassung gilt ab dem nächsten Start.
+`cargo fmt`, `cargo clippy` und `cargo test` laufen ohne Meldungen durch.
+Gestaltung prüfen: `target\debug\LlamaControl.exe --bilder <Ordner> [1240x820]` (nur Debug-Build) rendert alle Ansichten
+unsichtbar als Rohbilder. Farben, Abstände und Bausteine stehen in `src\ui\elemente.rs`, die Kontraste prüft ein Test.
+Ohne Grafikkarte testen: Mit gesetzter Variable `LLAMA_ATTRAPPE` startet der Debug-Build statt llama-server einen Ersatz
+(`src\attrappe.rs`), so laufen Laden, Wechseln und Entladen mit echten Prozessen.
+Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Plan und Befehl aus.
+
+## Dateien
+
+- `src\main.rs` Start, Einzelinstanz, `--plan`
+- `src\konfig.rs` Modelle, Profile, Einstellungen; JSON laden und speichern
+- `src\gguf.rs` GGUF-Kopf lesen
+- `src\plan.rs` Analyse, Engram, Speicherplan, Startbefehl, Messwerte
+- `src\kern.rs` Hintergrund-Thread: Start/Stopp/Wechsel, Beobachtung, Messung
+- `src\weiche.rs` OpenAI-kompatibler Eingang 8098, wechselt zwischen Sprachmodell und Bild
+- `src\litellm.rs` LiteLLM: Konfiguration, Start/Stopp, Update
+- `src\comfy.rs` ComfyUI: Bildmodelle, Start/Stopp, Bilder rechnen
+- `src\nutzung.rs` Verbrauch je Tag und Modell
+- `src\prozess.rs` Dienste unsichtbar starten und an die Steuerung binden
+- `src\ui\` Fenster (egui): `mod` Rahmen, `modell` Modellansicht, `llamacpp` Update, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
+- `src\tray.rs` Infobereich mit eigener Nachrichtenschleife
+- `src\api.rs` Steuer-API 8099 (`/status`, `/modelle`, `/protokoll`, `/wechsel`, `/start`, `/stopp`, `/neustart`, `/fenster`)
+- `src\mcp.rs` MCP-Server (stdio)
+- `src\updater.rs` llama.cpp-Updater
+- `src\netz.rs` HTTP-Zugänge, `src\system.rs` RAM, GPU (NVML), Port→PID, Autostart
+- `modelle.json`, `profile\`, `einstellungen.json`, `messwerte.json`, `nutzung.json`, `logs\` Daten neben der exe
+
+## Veröffentlichen
+
+`.github/workflows/build.yml` baut auf GitHub Actions (Windows, Rust stable):
+
+- **Jeder Push auf `main`** wird automatisch eine neue Version `vX.Y.N` mit GitHub-Release. `X.Y` kommt aus
+  `Cargo.toml`, `N` zählt von selbst hoch. Die Nummer wird auch in die exe geschrieben.
+  Für einen größeren Sprung `version` in `Cargo.toml` hochsetzen (z. B. `0.2.0`), dann geht es bei `v0.2.0` weiter.
+- **Pull Requests** und **von Hand** (Actions → build → Run workflow): nur Paket als Artefakt am Lauf (90 Tage).
+- Ein von Hand gepushter Tag `vX.Y.Z` gibt ein Release mit genau dieser Nummer; sie muss zu `Cargo.toml` passen.
+
+Vor dem Packen laufen `cargo test` und `LlamaControl.exe --plan` als Selbsttest. Die Tags entstehen auf GitHub; lokal holt
+`git fetch --tags` sie ab. `modelle.json` liegt nicht im Paket, „Modelle suchen“ legt sie an.
+
+## Messungen auf einer RTX 3090 (08.12.2026, Qwen4 UD-IQ4_XS, Q8-Engram, 64K)
+
+| Einstellung | GPU | RAM (llama-server) | Ausgabe |
+|---|---|---|---|
+| Experten-Cache, CPU-Anteil 0,90, mmap | 20,3 GB | 15,6 GB, RAM 96 % voll | 7 tok/s |
+| alles auf GPU, `--load-mode mmap` | 22,1 GB | 20 GB, 0,1 GB frei | 95–104 tok/s |
+| alles auf GPU, `--load-mode none`, `--cache-ram 2048` | 22,1 GB | **2 GB** | **110 tok/s** |
+
+- `--lazy-mode` braucht kein mmap (llama.cpp `llama-model-loader.cpp`, Kommentar bei Zeile 1592). Mit mmap
+  bleibt die 19-GB-Datei nach dem Hochladen im RAM eingeblendet. Deshalb im GPU-Modus `--load-mode none`.
+- llama.cpp hält sonst bis zu **8 GB Prompt-Cache im RAM** (`--cache-ram`, Standard 8192). Profilwert jetzt 2048.
+- `--moe-cache-cpu-share 0.90` aus dem Reddit-Post gilt für einen kleinen Cache. Fasst der Cache fast alle
+  Experten, setzt die Steuerung 0.
+- Qwen4-Gewichte sind 19,1 GiB (GGUF), nicht 16,5 wie in `qwen4.ps1` angenommen; deshalb Reserve 0,5 GB statt 1,6.
+- „privat 26 GB“ im Task-Manager bei llama-server ist die Speicherzusage für die GPU-Belegung, kein RAM.
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).

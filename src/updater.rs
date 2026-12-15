@@ -1,7 +1,7 @@
 //! llama.cpp-Updater: lokale Build-Nummer, neuestes GitHub-Release (b-Tags),
-//! Changelog, Download und Installation nach D:\ai\llamacpp.
+//! Changelog, Download und Installation in den llama.cpp-Ordner.
 
-use crate::konfig::LLAMA_ORDNER;
+use crate::konfig::llama_ordner;
 use crate::{netz, system};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -65,7 +65,7 @@ pub fn lokaler_build() -> Option<u32> {
 
 fn lokaler_build_aus_zip() -> Option<u32> {
     let re = regex::Regex::new(r"(?i)llama-b(\d+)-bin-win").ok()?;
-    std::fs::read_dir(LLAMA_ORDNER)
+    std::fs::read_dir(llama_ordner())
         .ok()?
         .flatten()
         .filter_map(|e| re.captures(&e.file_name().to_string_lossy()).and_then(|c| c[1].parse().ok()))
@@ -138,9 +138,9 @@ pub fn herunterladen(url: &str, ziel: &Path, fortschritt: impl Fn(u64, u64)) -> 
     std::fs::rename(&teil, ziel).map_err(|e| e.to_string())
 }
 
-/// Entpackt das Zip nach D:\ai\llamacpp; die alte exe bleibt als .alt und kommt nach einem Fehler zurueck
+/// Entpackt das Zip in den llama.cpp-Ordner; die alte exe bleibt als .alt und kommt nach einem Fehler zurueck
 pub fn installieren(zip: &Path) -> Result<(), String> {
-    installieren_nach(zip, Path::new(LLAMA_ORDNER))
+    installieren_nach(zip, llama_ordner())
 }
 
 fn installieren_nach(zip: &Path, ziel: &Path) -> Result<(), String> {

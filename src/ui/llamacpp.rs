@@ -240,7 +240,7 @@ impl LlamaCpp {
                     hinweis(ui, "noch nicht geprüft");
                 }
             });
-            zeile(ui, "Ordner", |ui| ui.label(RichText::new(konfig::LLAMA_ORDNER).monospace()));
+            zeile(ui, "Ordner", |ui| ui.label(RichText::new(konfig::llama_ordner().display().to_string()).monospace()));
             ui.add_space(4.0);
             hinweis(ui, "Llama Control sieht beim Start und einmal am Tag nach. Installiert wird nur, wenn du klickst.");
         });

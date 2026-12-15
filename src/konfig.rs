@@ -6,13 +6,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Name des Programms (Fenstertitel, Infobereich, Autostart)
 pub const NAME: &str = "Llama Control";
 
-pub const LLAMA_ORDNER: &str = r"D:\ai\llamacpp";
-pub const MODELL_WURZEL: &str = r"D:\ai\ai_models";
+/// Ordner mit llama-server.exe und Wurzel der GGUF-Sammlung (einstellungen.json, gelten ab dem naechsten Start)
+static ORDNER: LazyLock<(PathBuf, PathBuf)> = LazyLock::new(|| {
+    let e = einstellungen_laden();
+    (e.llama_ordner.into(), e.modell_ordner.into())
+});
+
+pub fn llama_ordner() -> &'static Path {
+    &ORDNER.0
+}
+
+pub fn modell_ordner() -> &'static Path {
+    &ORDNER.1
+}
 
 /// Ordner mit modelle.json usw.: neben der exe; beim Entwickeln (target\...) das Projekt.
 pub fn daten_ordner() -> PathBuf {
@@ -399,9 +410,13 @@ pub struct Einstellungen {
     pub weiche_port: u16,
     /// Anfragen an die Weiche duerfen Modelle laden und wechseln (Schalter im Fenster und im Infobereich)
     pub auto_wechsel: bool,
+    /// Modell nach so vielen Minuten ohne Anfrage entladen; 0 = nie
+    pub entladen_nach_min: u32,
     /// LiteLLM mit der Steuerung starten
     pub litellm: bool,
     pub litellm_port: u16,
+    pub llama_ordner: String,
+    pub modell_ordner: String,
 }
 
 impl Default for Einstellungen {
@@ -412,8 +427,11 @@ impl Default for Einstellungen {
             profil_je_modell: BTreeMap::new(),
             weiche_port: 8098,
             auto_wechsel: true,
+            entladen_nach_min: 30,
             litellm: true,
             litellm_port: 4000,
+            llama_ordner: r"D:\ai\llamacpp".into(),
+            modell_ordner: r"D:\ai\ai_models".into(),
         }
     }
 }
@@ -439,7 +457,7 @@ pub fn einstellungen_aendern(aendern: impl FnOnce(&mut Einstellungen)) -> Einste
 pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
     let bekannte: Vec<String> = bekannt.iter().map(|m| m.datei.to_lowercase()).collect();
     let mut gefunden = Vec::new();
-    let mut stapel = vec![PathBuf::from(MODELL_WURZEL)];
+    let mut stapel = vec![modell_ordner().to_path_buf()];
     let teil = regex::Regex::new(r"-0000[2-9]-of-\d{5}\.gguf$").unwrap();
     while let Some(ordner) = stapel.pop() {
         let Ok(it) = std::fs::read_dir(&ordner) else { continue };

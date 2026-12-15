@@ -62,7 +62,7 @@ impl App {
             let mut uebernehmen = false;
             egui::Window::new("Bibliothek").collapsible(false).default_width(640.0).open(&mut offen).show(ctx, |ui| {
                 if funde.is_empty() {
-                    ui.label(format!("Keine neuen GGUF-Dateien unter {}.", konfig::MODELL_WURZEL));
+                    ui.label(format!("Keine neuen GGUF-Dateien unter {}.", konfig::modell_ordner().display()));
                     return;
                 }
                 ui.label("Neue GGUF-Dateien – anhaken, was in die Liste soll:");

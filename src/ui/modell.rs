@@ -97,6 +97,10 @@ impl App {
                 if zustand.tok_ausgabe > 0.0 || zustand.tok_prompt > 0.0 {
                     t += &format!(" · Ausgabe {:.0} Token/s · Prompt {:.0} Token/s", zustand.tok_ausgabe, zustand.tok_prompt);
                 }
+                // erst erwaehnen, wenn es bald soweit ist
+                if let Some(s) = zustand.entladen_in.filter(|s| *s <= 600) {
+                    t += &format!(" · entlädt in {} Min.", s.div_ceil(60));
+                }
                 hinweis(ui, t);
             });
         }

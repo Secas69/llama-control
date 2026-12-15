@@ -3,6 +3,8 @@
 #![windows_subsystem = "windows"]
 
 mod api;
+#[cfg(debug_assertions)]
+mod attrappe;
 mod comfy;
 mod gguf;
 mod kern;
@@ -10,6 +12,7 @@ mod konfig;
 mod litellm;
 mod mcp;
 mod netz;
+mod nutzung;
 mod plan;
 mod prozess;
 mod system;
@@ -89,6 +92,15 @@ fn plan_ausgeben(nur: Option<String>) {
 
 fn main() -> eframe::Result {
     let argv: Vec<String> = std::env::args().collect();
+    #[cfg(debug_assertions)]
+    if attrappe::aktiv() && argv.iter().any(|a| a == "--version") {
+        return Ok(());
+    }
+    #[cfg(debug_assertions)]
+    if attrappe::aktiv() && argv.iter().any(|a| a == "--alias") {
+        attrappe::lauf(&argv);
+        return Ok(());
+    }
     if argv.iter().any(|a| a == "--update-pruefen") {
         print!("{}", updater::pruefen_text());
         return Ok(());

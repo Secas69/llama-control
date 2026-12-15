@@ -287,7 +287,11 @@ pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
     (
         json!({
             "model_list": liste,
-            "litellm_settings": {"drop_params": true, "num_retries": 0, "request_timeout": 1800},
+            "litellm_settings": {
+                "drop_params": true, "num_retries": 0, "request_timeout": 1800,
+                // meldet nach jeder Anfrage die Tokenzahlen an die Weiche (siehe nutzung), ohne die Texte
+                "callbacks": ["generic_api"], "turn_off_message_logging": true,
+            },
         }),
         hinweise,
     )
@@ -375,6 +379,8 @@ fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
         .args(["--host", "127.0.0.1", "--port", &e.litellm_port.to_string()])
         .current_dir(ordner())
         .env("LITELLM_LOG", "WARNING")
+        .env("GENERIC_LOGGER_ENDPOINT", format!("http://127.0.0.1:{}/nutzung", e.weiche_port))
+        .env("GENERIC_LOGGER_HEADERS", format!("{}={}", weiche::MELDE_KOPF, *weiche::MELDE_SCHLUESSEL))
         .envs(umgebung());
     match PROZESS.starten(&mut befehl, &log_pfad(), "LiteLLM-Start") {
         Ok(_) => {
@@ -441,7 +447,7 @@ pub fn versionen() -> Result<Vec<Version>, String> {
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let heute = tage_seit_1970(&system::heute());
+    let heute = system::tage_seit_1970(&system::heute());
     let mut liste: Vec<Version> = v
         .get("releases")
         .and_then(|r| r.as_object())
@@ -454,7 +460,7 @@ pub fn versionen() -> Result<Vec<Version>, String> {
                         return None;
                     }
                     let datum = l.iter().filter_map(|d| d.get("upload_time").and_then(|u| u.as_str())).min()?.get(..10)?.to_string();
-                    Some(Version { nummer: ver.clone(), alter_tage: heute - tage_seit_1970(&datum), datum })
+                    Some(Version { nummer: ver.clone(), alter_tage: heute - system::tage_seit_1970(&datum), datum })
                 })
                 .collect()
         })
@@ -466,26 +472,6 @@ pub fn versionen() -> Result<Vec<Version>, String> {
 
 fn versions_schluessel(v: &str) -> Vec<u64> {
     v.split('.').map(|t| t.parse().unwrap_or(0)).collect()
-}
-
-/// Tage seit 1970 fuer JJJJ-MM-TT (fuer Altersvergleiche genuegt das)
-fn tage_seit_1970(d: &str) -> i64 {
-    let teile: Vec<i64> = d.split('-').filter_map(|t| t.parse().ok()).collect();
-    if teile.len() < 3 {
-        return 0;
-    }
-    let (mut j, m, t) = (teile[0], teile[1], teile[2]);
-    let m2 = if m <= 2 {
-        j -= 1;
-        m + 9
-    } else {
-        m - 3
-    };
-    let era = j.div_euclid(400);
-    let yoe = j - era * 400;
-    let doy = (153 * m2 + 2) / 5 + t - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// .pth-Dateien im venv, die nicht in der Erlaubnisliste stehen
@@ -601,12 +587,5 @@ mod tests {
         assert_eq!(empfohlen(&liste).unwrap().nummer, "1.112.3");
         assert!(ist_neuer("1.112.3", "1.99.9"));
         assert!(!ist_neuer("1.112.3", "1.112.3"));
-    }
-
-    #[test]
-    fn tage() {
-        assert_eq!(tage_seit_1970("1970-01-01"), 0);
-        assert_eq!(tage_seit_1970("2024-03-01") - tage_seit_1970("2024-02-28"), 2);
-        assert_eq!(tage_seit_1970("2026-12-15"), 20802);
     }
 }
