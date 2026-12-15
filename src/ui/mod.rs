@@ -1,6 +1,8 @@
 //! Oberflaeche (egui): Rahmen mit Kopf, Modellliste und Fuss. Der Inhalt liegt in
 //! `modell` (ein Modell), `llamacpp` (Version und Update), `dienste` (LiteLLM, ComfyUI) und `dialoge`.
 
+#[cfg(debug_assertions)]
+pub mod bilder;
 mod dialoge;
 mod dienste;
 mod elemente;
@@ -13,7 +15,7 @@ use self::llamacpp::LlamaCpp;
 use crate::api::UiWunsch;
 use crate::kern::{self, Art, Befehl, Geteilt, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
-use crate::plan::{self, Analyse, EngramFassung, Messung, Plan, Teil, Umgebung};
+use crate::plan::{self, Analyse, EngramFassung, Messung, Plan, Umgebung};
 use crate::{comfy, litellm, system, weiche};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::collections::{BTreeMap, HashMap};
@@ -63,6 +65,8 @@ pub struct App {
     ansicht: Ansicht,
     llamacpp: LlamaCpp,
     dienste: Dienste,
+    #[cfg(debug_assertions)]
+    pub bilder: Option<bilder::Bilderlauf>,
 }
 
 impl App {
@@ -76,6 +80,7 @@ impl App {
     ) -> App {
         let einst = konfig::einstellungen_laden();
         dunkel.store(einst.dunkel, Ordering::Relaxed);
+        schriften(&cc.egui_ctx);
         stil(&cc.egui_ctx, einst.dunkel);
         let daten = konfig::modelle_laden();
         let gewaehlt = einst.modell.as_ref().and_then(|id| daten.modelle.iter().position(|m| &m.id == id)).unwrap_or(0);
@@ -110,6 +115,8 @@ impl App {
             ansicht: Ansicht::Modelle,
             llamacpp,
             dienste,
+            #[cfg(debug_assertions)]
+            bilder: None,
         };
         app.modell_waehlen(gewaehlt);
         app
@@ -191,12 +198,12 @@ impl App {
     fn plan_fuer(&self, zustand: &Zustand) -> Option<(Plan, Analyse)> {
         let m = self.modell()?;
         let (a, e) = self.analysen.get(&m.id)?.as_ref().ok()?;
-        // laeuft genau dieses Modell, gehoert sein Speicher zum freien Platz dazu
-        let eigen = zustand.modell_id.as_deref() == Some(&m.id) && zustand.laeuft;
+        // Es laeuft immer nur ein Modell: was das jetzige belegt, wird beim (Neu-)Start oder Wechsel frei
+        let (gpu, ram) = if zustand.laeuft { (zustand.modell_gpu, zustand.modell_ram) } else { (0.0, 0.0) };
         let u = Umgebung {
-            gpu_frei: zustand.gpu_frei + if eigen { zustand.modell_gpu } else { 0.0 },
+            gpu_frei: zustand.gpu_frei + gpu,
             gpu_gesamt: zustand.gpu_gesamt,
-            ram_frei: zustand.ram_frei + if eigen { zustand.modell_ram } else { 0.0 },
+            ram_frei: zustand.ram_frei + ram,
             ram_gesamt: zustand.ram_gesamt,
         };
         Some((plan::planen(m, a, &self.profil, e, self.messungen.get(&m.id), &u), a.clone()))
@@ -205,6 +212,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        self.bilderlauf(ctx);
         if self.verstecken_nach > 0 {
             self.verstecken_nach -= 1;
             if self.verstecken_nach == 0 && !system::fenster_zeigen(false) {
@@ -258,247 +267,216 @@ impl eframe::App for App {
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         let zustand = self.z.lock().unwrap().clone();
 
-        egui::Panel::top("kopf").show(ui, |ui| self.kopf(ui, &zustand));
+        let grund = farben(ui).grund;
+        let flaeche = |x: i8, y: i8| egui::Frame::new().fill(grund).inner_margin(egui::Margin::symmetric(x, y));
+        egui::Panel::top("kopf").frame(flaeche(16, 8)).show(ui, |ui| self.kopf(ui, &zustand));
+        egui::Panel::bottom("fuss").frame(flaeche(16, 4)).show(ui, |ui| self.fuss(ui, &zustand));
         if self.ansicht == Ansicht::Modelle {
-            egui::Panel::top("knoepfe").show(ui, |ui| {
-                ui.add_space(4.0);
-                self.knoepfe(ui, &zustand);
-                ui.add_space(4.0);
-            });
+            let liste = egui::Panel::left("liste").resizable(true).default_size(300.0).size_range(240.0..=420.0);
+            liste.show_separator_line(false).frame(flaeche(8, 12)).show(ui, |ui| self.modellliste(ui, &zustand));
         }
-        egui::Panel::bottom("fuss").show(ui, |ui| {
-            ui.add_space(6.0);
-            self.fuss(ui, &zustand);
-            ui.add_space(4.0);
-        });
-        if self.ansicht == Ansicht::Modelle {
-            egui::Panel::left("liste").resizable(true).default_size(270.0).show(ui, |ui| self.modellliste(ui, &zustand));
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("mitte").auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(6.0);
-                match self.ansicht {
-                    Ansicht::Modelle => self.mitte(ui, &zustand),
-                    Ansicht::LlamaCpp => self.llamacpp.zeigen(ui),
-                    Ansicht::Dienst(d) => self.dienste.zeigen(ui, d, &self.z, &mut self.einst),
-                }
-                ui.add_space(12.0);
-            });
+        egui::CentralPanel::default().frame(flaeche(16, 12)).show(ui, |ui| match self.ansicht {
+            Ansicht::Modelle => self.mitte(ui, &zustand),
+            Ansicht::LlamaCpp => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.llamacpp.zeigen(ui));
+            }
+            Ansicht::Dienst(d) => self.dienste.zeigen(ui, d, &self.z, &mut self.einst),
         });
         self.dialoge(&ctx);
     }
 }
 
 impl App {
-    /// Name, Hauptreiter, Leistung und Statuszeile
+    /// Eine Zeile: Name, Hauptreiter mit Zustand, Speicheranzeigen, Hell/Dunkel
     fn kopf(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 8.0, AKZENT);
-            ui.label(RichText::new(konfig::NAME).size(20.0).strong());
-            ui.add_space(18.0);
-            let reiter = [
-                (Ansicht::Modelle, "Modelle", None),
-                (Ansicht::LlamaCpp, "llama.cpp", self.llamacpp.update()),
-                (Ansicht::Dienst(Dienst::LiteLLM), "LiteLLM", self.dienste.litellm_update()),
-                (Ansicht::Dienst(Dienst::ComfyUI), "ComfyUI", None),
-            ];
-            for (ansicht, name, update) in reiter {
-                if reiter_knopf(ui, self.ansicht == ansicht, name, update.as_deref()).clicked() {
+            ui.set_min_height(52.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let breit = ui.available_width();
+            if breit > 1080.0 {
+                ui.label(fett(konfig::NAME).size(18.0));
+                ui.add_space(16.0);
+            }
+            for (ansicht, name, stand) in self.hauptreiter(zustand) {
+                if hauptreiter(ui, self.ansicht == ansicht, name, &stand).clicked() {
                     self.ansicht = ansicht;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let symbol = if self.einst.dunkel { "Hell" } else { "Dunkel" };
-                if ui.button(symbol).clicked() {
+            rechts(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let (zeichen, name) = if self.einst.dunkel { (symbol::SONNE, "Helles Design") } else { (symbol::MOND, "Dunkles Design") };
+                if symbolknopf(ui, true, zeichen, name).clicked() {
                     self.dunkel_umschalten(ui.ctx());
                 }
-                if zustand.bereit && (zustand.tok_ausgabe > 0.0 || zustand.tok_prompt > 0.0) {
-                    ui.label(
-                        RichText::new(format!("Ausgabe {:.1} tok/s · Prompt {:.0} tok/s", zustand.tok_ausgabe, zustand.tok_prompt)).weak(),
-                    );
+                if breit > 960.0 {
+                    let z = zustand;
+                    speicher_anzeige(ui, "RAM", z.modell_ram, z.ram_gesamt - z.ram_frei, z.ram_gesamt);
+                    speicher_anzeige(ui, "GPU", z.modell_gpu, z.gpu_belegt, z.gpu_gesamt);
                 }
             });
         });
-        ui.add_space(6.0);
-        self.statuszeile(ui, zustand);
-        ui.add_space(4.0);
     }
 
-    /// Modellserver und Dienste nebeneinander
-    fn statuszeile(&self, ui: &mut egui::Ui, zustand: &Zustand) {
-        ui.horizontal_wrapped(|ui| {
-            let aus = Color32::GRAY;
-            let modell = match (zustand.laeuft, zustand.bereit) {
-                (true, true) => (GRUEN, zustand.kurztext()),
-                (true, false) => (GELB, zustand.kurztext()),
-                _ => (aus, format!("llama.cpp gestoppt (Port {} frei)", zustand.port)),
-            };
-            let litellm = if litellm::pid().is_some() {
-                (GRUEN, format!("LiteLLM läuft (Port {})", self.einst.litellm_port))
-            } else {
-                (aus, "LiteLLM gestoppt".to_string())
-            };
-            let comfy = if self.dienste.comfy_an() { (GRUEN, "ComfyUI läuft") } else { (aus, "ComfyUI gestoppt") };
-            for (n, (farbe, text)) in [modell, litellm, (comfy.0, comfy.1.to_string())].into_iter().enumerate() {
-                if n > 0 {
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                }
-                punkt(ui, farbe);
-                let t = RichText::new(text);
-                ui.label(if farbe == aus { t.weak() } else { t.color(farbe) });
-            }
-        });
+    /// Die Hauptreiter mit dem Zustand, der unter ihrem Namen steht
+    fn hauptreiter(&self, z: &Zustand) -> [(Ansicht, &'static str, ReiterStand); 4] {
+        let stand = |ton, text: String, update| ReiterStand { ton: Some(ton), text, update };
+        let name = z.modell_name.clone().unwrap_or_else(|| "Modell".into());
+        let modell = match (z.laeuft, z.bereit) {
+            (true, true) => stand(Ton::Gut, name, None),
+            (true, false) => stand(Ton::Warnung, format!("lädt {} %", z.fortschritt), None),
+            _ => stand(Ton::Aus, "keins geladen".into(), None),
+        };
+        let dienst = |an: bool, update| stand(if an { Ton::Gut } else { Ton::Aus }, if an { "läuft" } else { "gestoppt" }.into(), update);
+        let llamacpp = ReiterStand { ton: None, text: self.llamacpp.version(), update: self.llamacpp.update() };
+        [
+            (Ansicht::Modelle, "Modelle", modell),
+            (Ansicht::LlamaCpp, "llama.cpp", llamacpp),
+            (Ansicht::Dienst(Dienst::LiteLLM), "LiteLLM", dienst(litellm::pid().is_some(), self.dienste.litellm_update())),
+            (Ansicht::Dienst(Dienst::ComfyUI), "ComfyUI", dienst(self.dienste.comfy_an(), None)),
+        ]
     }
 
     fn modellliste(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
-        ui.add_space(6.0);
-        titel(ui, "Modelle");
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().id_salt("liste_scroll").show(ui, |ui| {
-            let mut wahl = None;
-            for (i, m) in self.daten.modelle.iter().enumerate() {
-                let aktiv = zustand.modell_id.as_deref() == Some(&m.id) && zustand.laeuft;
-                let mut text = RichText::new(m.anzeige());
-                if aktiv {
-                    text = text.color(if zustand.bereit { GRUEN } else { GELB }).strong();
-                }
-                let r = ui.add_sized([ui.available_width(), 24.0], egui::Button::selectable(i == self.gewaehlt, text));
-                if r.clicked() {
-                    wahl = Some(i);
-                }
-                if let Some(Ok((a, e))) = self.analysen.get(&m.id) {
-                    marken(ui, |ui| {
-                        marke(ui, &format!("{} GB", system::gb(a.gewichte_mib() + a.ple_mib)), None)
-                            .on_hover_text("Größe der Modelldateien");
-                        if a.ist_moe() {
-                            marke(ui, "MoE", Some(teil_farbe(Teil::Experten)))
-                                .on_hover_text("Mixture of Experts: Experten können in den RAM ausgelagert werden");
-                        }
-                        if !e.is_empty() {
-                            marke(ui, "Engram", Some(teil_farbe(Teil::Engram)))
-                                .on_hover_text("n-Gramm-Tabelle, braucht keinen Grafikspeicher");
-                        }
-                        if a.hat_mtp {
-                            marke(ui, "MTP", Some(teil_farbe(Teil::Kv))).on_hover_text("schnelleres Decodieren");
-                        }
-                        if a.mmproj_mib > 0.0 {
-                            marke(ui, "Bild", Some(teil_farbe(Teil::Bild))).on_hover_text("versteht Bilder");
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-            }
-            if let Some(i) = wahl {
-                self.modell_waehlen(i);
-            }
-            // Analysen der uebrigen Modelle im Hintergrund nachladen
-            if self.in_arbeit.is_empty()
-                && let Some(m) = self.daten.modelle.iter().find(|m| !self.analysen.contains_key(&m.id)).cloned()
-            {
-                self.analyse_anfordern(&m);
-            }
-            ui.add_space(8.0);
-            if ui.button("Bibliothek durchsuchen …").clicked() {
-                let funde = konfig::bibliothek_durchsuchen(&self.daten.modelle);
-                self.bibliothek = Some(funde.into_iter().map(|p| (p, false)).collect());
-            }
-        });
-    }
-
-    fn knoepfe(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
-        ui.horizontal(|ui| {
-            let modell_id = self.modell().map(|m| m.id.clone());
-            let start = ui.add_enabled(
-                !zustand.laeuft && modell_id.is_some(),
-                egui::Button::new(RichText::new("Start").strong()).fill(AKZENT.gamma_multiply(0.85)),
-            );
-            if start.clicked()
-                && let Some(id) = modell_id.clone()
-            {
-                let _ = self.kern.send(Befehl::Start { modell: id, profil: Some(self.profil.clone()), antwort: None });
-            }
-            if ui.add_enabled(zustand.laeuft, egui::Button::new("Stopp")).clicked() {
-                let _ = self.kern.send(Befehl::Stopp { antwort: None });
-            }
-            let anderes = zustand.laeuft && zustand.modell_id != modell_id;
-            let text = if anderes { "Zu diesem Modell wechseln" } else { "Neustart mit diesen Werten" };
-            if ui.add_enabled(zustand.laeuft, egui::Button::new(text)).clicked()
-                && let Some(id) = modell_id
-            {
-                let _ = self.kern.send(Befehl::Wechsel { modell: id, profil: Some(self.profil.clone()), antwort: None });
-            }
-            if zustand.laeuft && !zustand.bereit {
-                ui.add(
-                    egui::ProgressBar::new(zustand.fortschritt as f32 / 100.0)
-                        .desired_width(220.0)
-                        .text(format!("lädt … {} % · {} s", zustand.fortschritt, zustand.sekunden)),
-                );
-            }
-            ui.separator();
+        // unten fest: was fuer alle Modelle gilt
+        egui::Panel::bottom("liste_fuss").show_separator_line(false).frame(egui::Frame::new().inner_margin(8)).show(ui, |ui| {
             let mut auto = weiche::auto_laden();
             let hilfe = "An: Verlangt OpenCode oder ein anderes Programm ein Modell, wird es geladen oder gewechselt; laufende Antworten \
                          werden vorher fertig. Auch Bilder sind dann möglich.\n\
                          Aus (z. B. beim Spielen): Anfragen laden nichts, nur das schon geladene Modell antwortet.";
-            if ui.checkbox(&mut auto, "Modelle bei Anfragen automatisch laden").on_hover_text(hilfe).changed() {
+            if schalter(ui, &mut auto, "Bei Anfragen laden").on_hover_text(hilfe).changed() {
                 weiche::auto_laden_setzen(auto, &self.z);
             }
+            if knopf(ui, true, Some(symbol::SUCHEN), "Modelle suchen").on_hover_text("neue GGUF-Dateien in die Liste aufnehmen").clicked() {
+                let funde = konfig::bibliothek_durchsuchen(&self.daten.modelle);
+                self.bibliothek = Some(funde.into_iter().map(|p| (p, false)).collect());
+            }
         });
+        let mut wahl = None;
+        egui::ScrollArea::vertical().id_salt("liste_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (i, m) in self.daten.modelle.iter().enumerate() {
+                let laeuft = zustand.laeuft && zustand.modell_id.as_deref() == Some(&m.id);
+                let ton = laeuft.then_some(if zustand.bereit { Ton::Gut } else { Ton::Warnung });
+                let analyse = self.analysen.get(&m.id).and_then(|a| a.as_ref().ok());
+                if listeneintrag(ui, m, analyse, i == self.gewaehlt, ton).clicked() {
+                    wahl = Some(i);
+                }
+            }
+        });
+        if let Some(i) = wahl {
+            self.modell_waehlen(i);
+        }
+        // Analysen der uebrigen Modelle im Hintergrund nachladen
+        if self.in_arbeit.is_empty()
+            && let Some(m) = self.daten.modelle.iter().find(|m| !self.analysen.contains_key(&m.id)).cloned()
+        {
+            self.analyse_anfordern(&m);
+        }
     }
 
+    /// Schmale Statusleiste: letzte Meldung, auf Klick das ganze Protokoll
     fn fuss(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("llama.cpp {}", self.llamacpp.version())).weak());
-                match &zustand.api_meldung {
-                    Some(m) => ui.label(RichText::new(m).color(GELB).small()),
-                    None => ui.label(RichText::new(format!("API :{}", zustand.api_port)).weak().small()),
-                };
-                ui.label(RichText::new(format!("Weiche :{}", self.einst.weiche_port)).weak().small());
-            });
-        });
-        ui.add_space(4.0);
-        ui.columns(2, |c| {
-            live_balken(&mut c[0], "RAM", zustand.modell_ram, zustand.ram_gesamt - zustand.ram_frei, zustand.ram_gesamt);
-            live_balken(&mut c[1], "GPU", zustand.modell_gpu, zustand.gpu_belegt, zustand.gpu_gesamt);
-        });
-        if let Some((text, seit)) = &self.meldung
-            && seit.elapsed().as_secs() < 6
-        {
-            ui.label(RichText::new(text).color(AKZENT));
-        }
-        for m in konfig::unlesbare() {
-            ui.label(RichText::new(m).color(ROT));
-        }
-        egui::CollapsingHeader::new(format!("Protokoll ({})", zustand.protokoll.len()))
-            .id_salt("protokoll")
-            .default_open(self.protokoll_offen)
-            .show(ui, |ui| {
-                self.protokoll_offen = true;
-                egui::ScrollArea::vertical().id_salt("log").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
-                    for (t, art) in &zustand.protokoll {
-                        let farbe = match art {
-                            Art::Ok => GRUEN,
-                            Art::Warn => GELB,
-                            Art::Fehler => ROT,
-                            Art::Info => ui.visuals().text_color(),
-                        };
-                        ui.label(RichText::new(t).monospace().color(farbe));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.small_button("Startprotokoll öffnen").clicked() {
+        let f = farben(ui);
+        let ton = |art: &Art| match art {
+            Art::Ok => f.gut,
+            Art::Warn => f.warnung,
+            Art::Fehler => f.fehler,
+            Art::Info => f.text_leise,
+        };
+        if self.protokoll_offen {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                titel(ui, "Protokoll");
+                rechts(ui, |ui| {
+                    if knopf(ui, true, None, "Startprotokoll öffnen").clicked() {
                         system::im_editor(&kern::log_pfad());
                     }
-                    if !zustand.befehl.is_empty() && ui.small_button("Letzten Befehl kopieren").clicked() {
+                    if knopf(ui, !zustand.befehl.is_empty(), None, "Letzten Befehl kopieren").clicked() {
                         ui.ctx().copy_text(zustand.befehl.clone());
                     }
                 });
             });
+            egui::ScrollArea::vertical().id_salt("log").max_height(180.0).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (t, art) in &zustand.protokoll {
+                    ui.label(RichText::new(t).monospace().color(ton(art)));
+                }
+            });
+        }
+        for m in konfig::unlesbare() {
+            meldung(ui, Ton::Fehler, m);
+        }
+        ui.horizontal(|ui| {
+            let pfeil = if self.protokoll_offen { symbol::RUNTER } else { symbol::HOCH };
+            if symbolknopf(ui, true, pfeil, "Protokoll").clicked() {
+                self.protokoll_offen = !self.protokoll_offen;
+            }
+            let meldung_jetzt = self.meldung.as_ref().filter(|(_, seit)| seit.elapsed().as_secs() < 6);
+            let (text, farbe) = match (meldung_jetzt, zustand.protokoll.back()) {
+                (Some((t, _)), _) => (t.clone(), f.akzent),
+                // bei offenem Protokoll steht die Zeile schon darueber
+                (None, Some((t, art))) if !self.protokoll_offen => (t.clone(), ton(art)),
+                _ => (String::new(), f.text_leise),
+            };
+            let breite = (ui.available_width() - 230.0).max(100.0);
+            ui.allocate_ui(Vec2::new(breite, 32.0), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).small().color(farbe)).truncate());
+            });
+            rechts(ui, |ui| match &zustand.api_meldung {
+                Some(m) => {
+                    meldung(ui, Ton::Warnung, m);
+                }
+                None => {
+                    hinweis(ui, format!("Weiche {} · API {}", self.einst.weiche_port, zustand.api_port))
+                        .on_hover_text("Ports auf diesem PC: Weiche für OpenAI-kompatible Programme, API zum Steuern von Llama Control");
+                }
+            });
+        });
     }
+}
+
+/// Ein Modell in der Liste: Name und Merkmale, ganz anklickbar
+fn listeneintrag(
+    ui: &mut egui::Ui,
+    m: &Modell,
+    analyse: Option<&(Analyse, Vec<EngramFassung>)>,
+    gewaehlt: bool,
+    laeuft: Option<Ton>,
+) -> egui::Response {
+    let f = farben(ui);
+    let id = ui.make_persistent_id(("modell", &m.id));
+    let beruehrt = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let flaeche = if gewaehlt || beruehrt { f.karte } else { Color32::TRANSPARENT };
+    let rand = egui::Margin { left: 14, right: 8, top: 8, bottom: 10 };
+    let rahmen = egui::Frame::new().fill(flaeche).corner_radius(8).inner_margin(rand).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.spacing_mut().item_spacing.y = 8.0;
+        textzeile(ui, |ui| {
+            if let Some(ton) = laeuft {
+                punkt(ui, ton);
+            }
+            let name = if gewaehlt { fett(m.anzeige()) } else { RichText::new(m.anzeige()) };
+            ui.add(egui::Label::new(name).wrap());
+        });
+        if let Some((a, e)) = analyse {
+            marken(ui, |ui| {
+                marke(ui, &format!("{} GB", system::gb(a.gewichte_mib() + a.ple_mib)));
+                let merkmale = [("MoE", a.ist_moe()), ("Engram", !e.is_empty()), ("MTP", a.hat_mtp), ("Bild", a.mmproj_mib > 0.0)];
+                for (name, _) in merkmale.iter().filter(|(_, da)| *da) {
+                    marke(ui, name);
+                }
+            });
+        }
+    });
+    let rect = rahmen.response.rect;
+    if gewaehlt {
+        let strich = egui::Rect::from_center_size(egui::pos2(rect.left() + 3.0, rect.center().y), Vec2::new(3.0, 22.0));
+        ui.painter().rect_filled(strich, 1.5, f.akzent);
+    }
+    let r = ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(m.anzeige());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, gewaehlt, m.anzeige()));
+    r
 }
 
 /// Fuer main: Fenstersymbol

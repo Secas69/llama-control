@@ -10,7 +10,7 @@ use crate::kern::{Art, Geteilt};
 use crate::konfig::{self, Einstellungen};
 use crate::litellm::{AnbieterDatei, Version};
 use crate::{comfy as bilddienst, litellm as proxy, system};
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,17 @@ enum Reiter {
     Bildmodelle,
     Protokoll,
     Konfiguration,
+}
+
+impl Dienst {
+    fn reiter(self) -> &'static [Reiter] {
+        match self {
+            Dienst::LiteLLM => {
+                &[Reiter::Uebersicht, Reiter::Modelle, Reiter::Anbieter, Reiter::Schluessel, Reiter::Protokoll, Reiter::Konfiguration]
+            }
+            Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Protokoll],
+        }
+    }
 }
 
 impl Reiter {
@@ -159,13 +170,15 @@ impl Dienste {
         update(&self.installiert, &self.versionen)
     }
 
+    #[cfg(debug_assertions)]
+    pub fn reiter_waehlen(&mut self, ansicht: super::Ansicht, nr: usize) {
+        if let super::Ansicht::Dienst(d) = ansicht {
+            self.reiter = d.reiter()[nr];
+        }
+    }
+
     pub fn zeigen(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, einst: &mut Einstellungen) {
-        let reiter: &[Reiter] = match dienst {
-            Dienst::LiteLLM => {
-                &[Reiter::Uebersicht, Reiter::Modelle, Reiter::Anbieter, Reiter::Schluessel, Reiter::Protokoll, Reiter::Konfiguration]
-            }
-            Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Protokoll],
-        };
+        let reiter = dienst.reiter();
         if !reiter.contains(&self.reiter) {
             self.reiter = Reiter::Uebersicht;
         }
@@ -173,6 +186,37 @@ impl Dienste {
             Dienst::LiteLLM => self.litellm_kopf(ui, z, einst),
             Dienst::ComfyUI => self.comfy_kopf(ui, z),
         }
+        self.reiterzeile(ui, reiter, z);
+        // der Kopf bleibt stehen, nur der Inhalt scrollt
+        egui::ScrollArea::vertical().id_salt(("dienst", self.reiter.name())).auto_shrink([false, false]).show(ui, |ui| {
+            match (self.reiter, dienst) {
+                (Reiter::Uebersicht, Dienst::LiteLLM) => self.litellm_uebersicht(ui, z, einst),
+                (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui),
+                (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
+                (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &bilddienst::log_pfad()),
+                (Reiter::Modelle, _) => self.litellm_modelle(ui),
+                (Reiter::Anbieter, _) => self.litellm_anbieter(ui),
+                (Reiter::Schluessel, _) => self.litellm_schluessel(ui),
+                (Reiter::Bildmodelle, _) => self.comfy_bildmodelle(ui),
+                (Reiter::Konfiguration, _) => {
+                    hinweis(ui, "Von Llama Control erzeugt, nur zum Lesen. Ändern geht über „Modelle“, „Anbieter“ und „Schlüssel“.");
+                    nur_lesen(ui, std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
+                }
+            }
+            ui.add_space(12.0);
+        });
+    }
+
+    /// Name und Zustand links, Aktionen rechts; darunter Fortschritt oder Ergebnis der letzten Aktion
+    fn dienst_kopf(&mut self, ui: &mut egui::Ui, name: &str, ton: Ton, stand: &str, aktionen: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(36.0);
+            ui.heading(name);
+            ui.add_space(4.0);
+            punkt(ui, ton);
+            hinweis(ui, stand);
+            rechts(ui, |ui| aktionen(self, ui));
+        });
         if let Some(a) = self.arbeit.lock().unwrap().clone() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -181,38 +225,57 @@ impl Dienste {
         }
         match &*self.ergebnis.lock().unwrap() {
             Some(Ok(m)) => {
-                ui.label(RichText::new(m).color(GRUEN));
+                meldung(ui, Ton::Gut, m);
             }
             Some(Err(m)) => {
-                ui.label(RichText::new(m).color(ROT));
+                meldung(ui, Ton::Fehler, m);
             }
             None => {}
         }
-        ui.add_space(6.0);
+    }
+
+    /// Unterreiter; rechts daneben „Speichern“, sobald etwas geaendert ist
+    fn reiterzeile(&mut self, ui: &mut egui::Ui, reiter: &[Reiter], z: &Geteilt) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
             for r in reiter {
-                let an = self.reiter == *r;
-                let text = if an { RichText::new(r.name()).strong() } else { RichText::new(r.name()) };
-                if ui.add(egui::Button::selectable(an, text).min_size(egui::vec2(0.0, 28.0))).clicked() {
+                if unterreiter(ui, self.reiter == *r, r.name()).clicked() {
                     self.reiter = *r;
                 }
             }
-        });
-        ui.separator();
-        match (self.reiter, dienst) {
-            (Reiter::Uebersicht, Dienst::LiteLLM) => self.litellm_uebersicht(ui, z, einst),
-            (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui),
-            (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
-            (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &bilddienst::log_pfad()),
-            (Reiter::Modelle, _) => self.litellm_modelle(ui, z),
-            (Reiter::Anbieter, _) => self.litellm_anbieter(ui, z),
-            (Reiter::Schluessel, _) => self.litellm_schluessel(ui, z),
-            (Reiter::Bildmodelle, _) => self.comfy_bildmodelle(ui, z),
-            (Reiter::Konfiguration, _) => {
-                hinweis(ui, "Von Llama Control erzeugt (nur lesen). Ändern über die Reiter „Modelle“, „Anbieter“ und „Schlüssel“.");
-                nur_lesen(ui, std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
+            let schluessel = self.reiter == Reiter::Schluessel;
+            let geaendert =
+                if schluessel { self.env.geaendert } else { self.modelle.geaendert || self.anbieter.geaendert || self.bilder.geaendert };
+            if !geaendert {
+                return;
             }
-        }
+            ui.spacing_mut().item_spacing.x = 8.0;
+            rechts(ui, |ui| {
+                if hauptknopf(ui, self.frei(), symbol::SPEICHERN, "Speichern").on_hover_text("schreiben und LiteLLM neu starten").clicked()
+                {
+                    if schluessel {
+                        self.schluessel_speichern(z);
+                    } else {
+                        match self.entwuerfe_schreiben() {
+                            Ok(()) => self.uebernehmen(z, "Gespeichert"),
+                            Err(e) => self.melden(Err(format!("Nicht gespeichert: {e}"))),
+                        }
+                    }
+                }
+                if knopf(ui, true, None, "Verwerfen").clicked() {
+                    if schluessel {
+                        self.schluessel_verwerfen();
+                    } else {
+                        self.modelle.verwerfen();
+                        self.anbieter.verwerfen();
+                        self.bilder.verwerfen();
+                    }
+                }
+                hinweis(ui, "nicht gespeichert");
+                punkt(ui, Ton::Warnung);
+            });
+        });
+        ui.add_space(8.0);
     }
 
     fn protokoll(&mut self, ui: &mut egui::Ui, pfad: &Path) {
@@ -221,27 +284,13 @@ impl Dienste {
         }
         ui.horizontal(|ui| {
             hinweis(ui, pfad.display().to_string());
-            if ui.small_button("Öffnen").clicked() {
-                system::im_editor(pfad);
-            }
+            rechts(ui, |ui| {
+                if knopf(ui, true, None, "Im Editor öffnen").clicked() {
+                    system::im_editor(pfad);
+                }
+            });
         });
         nur_lesen(ui, self.log.as_ref().map(|l| l.2.clone()).unwrap_or_default(), true);
-    }
-
-    /// Unterer Rand der Formulare fuer Modelle, Anbieter und Bildmodelle: gemeinsam speichern oder verwerfen
-    fn abschluss(&mut self, ui: &mut egui::Ui, z: &Geteilt) {
-        let (speichern, verwerfen) = knopfleiste(ui, self.modelle.geaendert || self.anbieter.geaendert || self.bilder.geaendert);
-        if speichern {
-            match self.entwuerfe_schreiben() {
-                Ok(()) => self.uebernehmen(z, "Gespeichert"),
-                Err(e) => self.melden(Err(format!("Nicht gespeichert: {e}"))),
-            }
-        }
-        if verwerfen {
-            self.modelle.verwerfen();
-            self.anbieter.verwerfen();
-            self.bilder.verwerfen();
-        }
     }
 
     /// Schreibt jede geaenderte Datei; was geschrieben ist, gilt nicht mehr als Entwurf
@@ -325,26 +374,8 @@ fn update(installiert: &Mutex<Option<String>>, versionen: &Mutex<Versionen>) -> 
 
 /// Langer Text zum Lesen und Markieren
 fn nur_lesen(ui: &mut egui::Ui, mut text: String, ans_ende: bool) {
-    egui::ScrollArea::vertical().id_salt("nur_lesen").max_height(520.0).stick_to_bottom(ans_ende).show(ui, |ui| {
+    let hoehe = (ui.ctx().content_rect().height() - 290.0).max(200.0);
+    egui::ScrollArea::vertical().id_salt("nur_lesen").max_height(hoehe).stick_to_bottom(ans_ende).show(ui, |ui| {
         ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).desired_width(f32::INFINITY));
     });
-}
-
-/// Unterer Rand jedes Formulars: speichern/verwerfen
-fn knopfleiste(ui: &mut egui::Ui, geaendert: bool) -> (bool, bool) {
-    let mut speichern = false;
-    let mut verwerfen = false;
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui.add_enabled(geaendert, egui::Button::new(RichText::new("Speichern und übernehmen").strong())).clicked() {
-            speichern = true;
-        }
-        if ui.add_enabled(geaendert, egui::Button::new("Verwerfen")).clicked() {
-            verwerfen = true;
-        }
-        if geaendert {
-            ui.label(RichText::new("ungespeicherte Änderungen").color(GELB).small());
-        }
-    });
-    (speichern, verwerfen)
 }

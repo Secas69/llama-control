@@ -101,6 +101,10 @@ fn main() -> eframe::Result {
         plan_ausgeben(argv.get(i + 1).cloned());
         return Ok(());
     }
+    #[cfg(debug_assertions)]
+    if let Some(i) = argv.iter().position(|a| a == "--bilder") {
+        return bilder_rendern(&argv[i + 1], argv.get(i + 2).map_or("1200x780", String::as_str));
+    }
     // nur eine Instanz: eine zweite holt das Fenster der ersten nach vorn
     let name = system::breit("Local\\LlamaControl");
     unsafe {
@@ -159,8 +163,8 @@ fn main() -> eframe::Result {
     let optionen = eframe::NativeOptions {
         viewport: ansicht
             .with_title(konfig::NAME)
-            .with_inner_size([1200.0, 780.0])
-            .with_min_inner_size([860.0, 540.0])
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([900.0, 560.0])
             .with_icon(ui::fenster_symbol())
             .with_visible(!versteckt)
             // versteckt: ohne Fokus und ausserhalb des Bildschirms anlegen; eframe zeigt das Fenster
@@ -174,6 +178,36 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             *ctx_platz.lock().unwrap() = Some(cc.egui_ctx.clone());
             Ok(Box::new(ui::App::neu(cc, z, kern_tx, ui_rx, dunkel, versteckt)))
+        }),
+    )
+}
+
+/// Alle Ansichten ausserhalb des Bildschirms rendern und speichern (siehe ui::bilder)
+#[cfg(debug_assertions)]
+fn bilder_rendern(ordner: &str, groesse: &str) -> eframe::Result {
+    let (b, h) = groesse.split_once('x').and_then(|(b, h)| Some((b.parse().ok()?, h.parse().ok()?))).unwrap_or((1200.0, 780.0));
+    let ordner = std::path::PathBuf::from(ordner);
+    let z: kern::Geteilt = Arc::new(Mutex::new(ui::bilder::beispiel(false)));
+    let (kern_tx, _kern_rx) = std::sync::mpsc::channel();
+    let (_ui_tx, ui_rx) = std::sync::mpsc::channel();
+    // Modelllisten der Anbieter holen, ohne etwas zu schreiben oder zu starten
+    std::thread::spawn(|| litellm::konfiguration(konfig::einstellungen_laden().weiche_port));
+    let optionen = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Llama Control Bilder")
+            .with_position([-32000.0, -32000.0])
+            .with_inner_size([b, h])
+            .with_taskbar(false)
+            .with_active(false),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "llama_control_bilder",
+        optionen,
+        Box::new(move |cc| {
+            let mut app = ui::App::neu(cc, z, kern_tx, ui_rx, Arc::new(AtomicBool::new(true)), false);
+            app.bilder = Some(ui::bilder::Bilderlauf::neu(ordner));
+            Ok(Box::new(app))
         }),
     )
 }

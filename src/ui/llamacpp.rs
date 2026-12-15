@@ -182,74 +182,76 @@ impl LlamaCpp {
         let update = s.update().cloned();
         let mut pruefen = false;
         let mut aktualisieren = false;
-        ui.heading(RichText::new("llama.cpp").strong());
-        ui.add_space(6.0);
-        egui::Grid::new("llamacpp").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            ui.label("Installiert");
-            ui.label(RichText::new(s.lokal.map_or("unbekannt".into(), |b| format!("b{b}"))).strong());
-            ui.end_row();
-            ui.label("Neueste (Windows, CUDA)");
-            ui.horizontal(|ui| match &s.neueste {
+        ui.horizontal(|ui| {
+            ui.set_min_height(36.0);
+            ui.heading("llama.cpp");
+            ui.add_space(4.0);
+            match &update {
                 Some(n) => {
-                    ui.label(RichText::new(format!("b{} vom {}", n.build, n.datum)).strong());
-                    ui.hyperlink_to("Release-Seite", &n.seite);
+                    punkt(ui, Ton::Akzent);
+                    hinweis(ui, format!("b{} ist verfügbar", n.build));
                 }
-                None => {
-                    ui.label("noch nicht geprüft");
+                None if s.neueste.is_some() => {
+                    punkt(ui, Ton::Gut);
+                    hinweis(ui, "aktuell");
                 }
+                None => {}
+            }
+            rechts(ui, |ui| {
+                if let Some(n) = &update {
+                    aktualisieren = hauptknopf(ui, frei, symbol::HERUNTERLADEN, &format!("Auf b{} aktualisieren", n.build))
+                        .on_hover_text(
+                            "Ein laufendes Modell wird dafür angehalten und danach wieder gestartet. \
+                             Die alte llama-server.exe bleibt als .alt daneben liegen.",
+                        )
+                        .clicked();
+                }
+                pruefen = knopf(ui, frei, Some(symbol::NEU_LADEN), "Jetzt prüfen").clicked();
             });
-            ui.end_row();
-            ui.label("Ordner");
-            ui.label(RichText::new(konfig::LLAMA_ORDNER).monospace());
-            ui.end_row();
         });
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if let Some(n) = &update {
-                let knopf =
-                    egui::Button::new(RichText::new(format!("Auf b{} aktualisieren", n.build)).strong()).fill(AKZENT.gamma_multiply(0.85));
-                aktualisieren = ui.add_enabled(frei, knopf).clicked();
-            }
-            pruefen = ui.add_enabled(frei, egui::Button::new("Jetzt prüfen")).clicked();
-        });
-        if update.is_some() {
-            hinweis(
-                ui,
-                "Lädt die neue Version und installiert sie. Ein laufendes Modell wird dafür angehalten und danach wieder gestartet. \
-                 Die alte llama-server.exe bleibt als .alt daneben liegen.",
-            );
-        }
-        ui.add_space(6.0);
         if let Some(a) = &s.arbeit {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(a);
+            karte(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(a);
+                });
+                if let Some((g, t)) = s.fortschritt {
+                    let anteil = if t > 0 { g as f32 / t as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(anteil).desired_height(6.0).corner_radius(3));
+                    hinweis(ui, format!("{} von {} MB", g / 1_048_576, t / 1_048_576));
+                }
             });
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
-        if let Some((g, t)) = s.fortschritt {
-            let anteil = if t > 0 { g as f32 / t as f32 } else { 0.0 };
-            let text = format!("{} von {} MB", g / 1_048_576, t / 1_048_576);
-            ui.add(egui::ProgressBar::new(anteil).desired_width(420.0).text(text));
+        if let Some(Err(m)) = &s.ergebnis {
+            karte(ui, |ui| meldung(ui, Ton::Fehler, m));
         }
-        match &s.ergebnis {
-            Some(Ok(m)) => {
-                ui.label(RichText::new(m).color(GRUEN));
-            }
-            Some(Err(m)) => {
-                ui.label(RichText::new(m).color(ROT));
-            }
-            None => {}
-        }
+        karte(ui, |ui| {
+            titel(ui, "Version");
+            zeile(ui, "Installiert", |ui| ui.label(fett(s.lokal.map_or("nicht gefunden".into(), |b| format!("b{b}")))));
+            zeile(ui, "Neueste", |ui| match &s.neueste {
+                Some(n) => {
+                    ui.label(fett(format!("b{}", n.build)));
+                    hinweis(ui, format!("vom {} · Windows mit CUDA", n.datum));
+                    ui.hyperlink_to("Release-Seite", &n.seite);
+                }
+                None => {
+                    hinweis(ui, "noch nicht geprüft");
+                }
+            });
+            zeile(ui, "Ordner", |ui| ui.label(RichText::new(konfig::LLAMA_ORDNER).monospace()));
+            ui.add_space(4.0);
+            hinweis(ui, "Llama Control sieht beim Start und einmal am Tag nach. Installiert wird nur, wenn du klickst.");
+        });
         if !s.eintraege.is_empty() {
-            ui.add_space(8.0);
-            ui.separator();
-            titel(ui, format!("Änderungen seit deiner Version ({})", s.eintraege.len()));
-            egui::Grid::new("aenderungen").num_columns(2).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+            karte(ui, |ui| {
+                titel(ui, format!("Änderungen seit deiner Version ({})", s.eintraege.len()));
                 for e in &s.eintraege {
-                    hinweis(ui, &e.datum);
-                    ui.label(RichText::new(&e.text).small()).on_hover_text(&e.autor);
-                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        hinweis(ui, &e.datum);
+                        ui.add(egui::Label::new(&e.text).truncate()).on_hover_text(format!("{}\n{}", e.text, e.autor));
+                    });
                 }
             });
         }

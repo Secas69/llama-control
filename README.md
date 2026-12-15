@@ -12,8 +12,8 @@ Modell wechseln, Mit Windows starten, Dunkler Modus, Beenden. Linksklick öffnet
 Eine zweite Instanz holt nur das Fenster der ersten nach vorn.
 
 Das Fenster hat oben vier Reiter: **Modelle**, **llama.cpp** (Version und Update), **LiteLLM** und **ComfyUI**.
-Nach neuen Versionen von llama.cpp und LiteLLM sieht es beim Start und einmal am Tag; ein Punkt am Reiter zeigt sie an. Darunter steht der Zustand von
-llama.cpp, LiteLLM und ComfyUI nebeneinander.
+Nach neuen Versionen von llama.cpp und LiteLLM sieht es beim Start und einmal am Tag; ein Punkt am Reiter zeigt sie an. Unter jedem Namen steht der Zustand,
+rechts daneben GPU- und RAM-Belegung. Unten zeigt eine Zeile die letzte Meldung; ein Klick auf den Pfeil öffnet das Protokoll.
 
 Ist Port 8099 schon belegt (etwa von einer zweiten, alten Steuerung), zeigt Llama Control das unten rechts an.
 
@@ -43,7 +43,7 @@ Die Steuer-API kann dafür auch `profil` bei `/start` und `/wechsel`, dazu `/neu
 ## Funktionen
 
 - **Sampling-Empfehlung je Modell** steht in `modelle.json` unter `"sampling"` (temp, top_p, top_k, min_p,
-  presence_penalty, repeat_penalty). Neue Profile starten damit; der Knopf „Empfehlung des Modells“ erscheint
+  presence_penalty, repeat_penalty). Neue Profile starten damit; der Knopf „Empfehlung übernehmen“ erscheint
   nur, wenn das Feld da ist.
 - **GGUF-Kopf wird gelesen:** Gewichte, Experten (MoE), Engram (`per_layer_token_embd`), MTP, Kontext,
   Attention-Schichten, Sliding Window (Muster je Schicht, Gemma 3 fest 5:1, Schleifen bei Inkling).
@@ -56,7 +56,7 @@ Die Steuer-API kann dafür auch `profil` bei `/start` und `/wechsel`, dazu `/neu
 - **Messungen:** Nach jedem Start liest die Steuerung die Puffer aus `logs\start.log` (`-lv 4`) und den
   GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
 - **Live:** Token/s (Prompt, Ausgabe) aus `/metrics`, RAM und GPU je Modell.
-- **Bibliothek durchsuchen:** findet neue GGUFs unter `D:\ai\ai_models` und trägt sie in `modelle.json` ein.
+- **Modelle suchen:** findet neue GGUFs unter `D:\ai\ai_models` und trägt sie in `modelle.json` ein.
 - **Sichere Dateien:** JSON-Dateien werden erst daneben geschrieben und dann umbenannt, ein Absturz hinterlässt also
   keine halbe Datei. Lässt sich eine nicht lesen, steht das unten im Fenster; vor dem Überschreiben bleibt sie als
   `.defekt` liegen.
@@ -89,6 +89,8 @@ hart abgestürzt (WHEA 18, Cache Hierarchy Error am Ryzen, APIC-ID 2 und 15); da
 Cargo-Cache mit Null-Bytes überschrieben. Eine laufende `LlamaControl.exe` wird beim Bauen in `.alt` umbenannt und
 läuft weiter; die neue Fassung gilt ab dem nächsten Start.
 `cargo fmt`, `cargo clippy` und `cargo test` laufen ohne Meldungen durch.
+Gestaltung prüfen: `target\debug\LlamaControl.exe --bilder <Ordner> [1240x820]` (nur Debug-Build) rendert alle Ansichten
+unsichtbar als Rohbilder. Farben, Abstände und Bausteine stehen in `src\ui\elemente.rs`, die Kontraste prüft ein Test.
 Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Plan und Befehl aus.
 
 ## Dateien
@@ -125,7 +127,7 @@ Neueste Version: **https://github.com/viktoschi/llama-control/releases/latest** 
 
 Vor dem Packen laufen `cargo test` und `LlamaControl.exe --plan` als Selbsttest. Die Tags entstehen auf GitHub; lokal holt
 `git fetch --tags` sie ab. `modelle.json` liegt nicht im Paket: neben die exe legen oder über
-„Bibliothek durchsuchen“ anlegen.
+„Modelle suchen“ anlegen.
 
 ## Weiche und LiteLLM (für OpenCode & Co.)
 
@@ -140,7 +142,7 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   `POST /v1/chat/completions` lädt das verlangte Modell, wenn ein anderes läuft (`auto_wechsel`), und streamt die
   Antwort durch. `POST /v1/images/generations` erzeugt Bilder über ComfyUI; läuft ComfyUI nicht, startet die Weiche
   es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
-  Der Schalter „Modelle bei Anfragen automatisch laden“ (Reiter Modelle, Infobereich, `POST 8099/auto_laden?an=0`)
+  Der Schalter „Bei Anfragen laden“ (Reiter Modelle unten links, Infobereich, `POST 8099/auto_laden?an=0`)
   schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
   Bildmodelle stehen in `bilder.json` (wird beim ersten Mal angelegt; LoRA und Vorspann je Eintrag möglich).
 - **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
