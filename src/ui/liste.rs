@@ -48,6 +48,43 @@ impl App {
     }
 }
 
+/// Was ein Modell kann oder wie es gebaut ist: kurze Marke und Erklaerung
+fn merkmale(a: &Analyse) -> Vec<(String, String)> {
+    let gesamt = gb(a.gewichte_mib() + a.ple_mib);
+    let mut aus = vec![(
+        format!("{gesamt} GB"),
+        "So groß ist das Modell. Am schnellsten läuft es, wenn es ganz in den Speicher der Grafikkarte passt.".to_string(),
+    )];
+    let mut wenn = |da: bool, marke: &str, text: &str| {
+        if da {
+            aus.push((marke.into(), text.into()));
+        }
+    };
+    wenn(
+        a.ist_moe(),
+        "MoE",
+        "Mixture of Experts: Das Modell besteht aus vielen Spezialisten, von denen für jedes Wort nur wenige rechnen. \
+         Deshalb ist es für seine Größe schnell und kann zum Teil im Arbeitsspeicher liegen.",
+    );
+    wenn(
+        !a.engramme.is_empty(),
+        "Engram",
+        "Eine große Nachschlagetabelle für häufige Wortfolgen. Sie wird bei Bedarf von der SSD gelesen und braucht keinen Grafikspeicher.",
+    );
+    wenn(
+        a.hat_mtp,
+        "MTP",
+        "Multi-Token Prediction: Das Modell rät mehrere Wörter auf einmal und prüft sie dann. \
+         Die Antwort kommt dadurch schneller, der Inhalt bleibt gleich gut.",
+    );
+    wenn(
+        a.mmproj_mib > 0.0,
+        "Bild",
+        "Das Modell versteht auch Bilder: Du kannst im Chat Fotos oder Bildschirmfotos anhängen. Erzeugen kann es keine.",
+    );
+    aus
+}
+
 /// Ein Modell in der Liste: Name und Merkmale, ganz anklickbar
 fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: bool, laeuft: Option<Ton>) -> egui::Response {
     let f = farben(ui);
@@ -55,6 +92,7 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: b
     let beruehrt = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let flaeche = if gewaehlt || beruehrt { f.karte } else { Color32::TRANSPARENT };
     let rand = egui::Margin { left: 14, right: 8, top: 8, bottom: 10 };
+    let mut erklaerungen: Vec<(egui::Rect, String)> = Vec::new();
     let rahmen = egui::Frame::new().fill(flaeche).corner_radius(8).inner_margin(rand).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.style_mut().interaction.selectable_labels = false;
@@ -68,10 +106,8 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: b
         });
         if let Some(a) = analyse {
             marken(ui, |ui| {
-                marke(ui, &format!("{} GB", gb(a.gewichte_mib() + a.ple_mib)));
-                let merkmale = [("MoE", a.ist_moe()), ("Engram", !a.engramme.is_empty()), ("MTP", a.hat_mtp), ("Bild", a.mmproj_mib > 0.0)];
-                for (name, _) in merkmale.iter().filter(|(_, da)| *da) {
-                    marke(ui, name);
+                for (name, text) in merkmale(a) {
+                    erklaerungen.push((marke(ui, &name).rect, text));
                 }
             });
         }
@@ -81,7 +117,12 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: b
         let strich = egui::Rect::from_center_size(egui::pos2(rect.left() + 3.0, rect.center().y), Vec2::new(3.0, 22.0));
         ui.painter().rect_filled(strich, 1.5, f.akzent);
     }
-    let r = ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(m.anzeige());
+    let mut r = ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    // der ganze Eintrag faengt die Maus, deshalb gehoert der Hinweis einer Marke zu ihm
+    let maus = r.hover_pos();
+    if let Some((_, text)) = erklaerungen.into_iter().find(|(marke, _)| maus.is_some_and(|m| marke.contains(m))) {
+        r = r.on_hover_text(text);
+    }
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, gewaehlt, m.anzeige()));
     r
 }

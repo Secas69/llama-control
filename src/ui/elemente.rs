@@ -480,6 +480,7 @@ pub fn marke(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(rect, 5.0, f.erhoben);
     p.galley(rect.center() - galley.size() / 2.0, galley, f.text);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     r
 }
 
@@ -517,16 +518,17 @@ pub fn speicher_anzeige(ui: &mut egui::Ui, name: &str, modell: f64, belegt: f64,
     ));
 }
 
+/// Warme und kalte Farben im Wechsel: Nachbarn im Balken bleiben auch bei Farbfehlsichtigkeit unterscheidbar
+/// (auch ohne Experten, wenn Gewichte und Kontext aneinanderstossen)
 fn teil_farbe(t: Teil) -> Color32 {
     match t {
-        Teil::Dicht => rgb(0xE8906F),
-        Teil::Experten => rgb(0xC4623F),
-        Teil::Cache => rgb(0xD97757),
-        Teil::Kv => rgb(0x5B8DD6),
-        Teil::Rechen => rgb(0x8F76C9),
-        Teil::Bild => rgb(0x4FA89A),
+        Teil::Dicht => rgb(0xD4603A),
+        Teil::Experten | Teil::Cache => rgb(0x3C7DD4),
+        Teil::Kv => rgb(0x1F9A74),
+        Teil::Rechen => rgb(0x8E5BC9),
+        Teil::Bild => rgb(0xB8890F),
         Teil::Reserve => rgb(0x85858F),
-        Teil::Engram => rgb(0xC9A23F),
+        Teil::Engram => rgb(0xC2528B),
     }
 }
 

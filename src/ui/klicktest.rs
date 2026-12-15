@@ -78,6 +78,13 @@ fn erster_start(p: &mut Probe, ordner: &Path) {
 }
 
 fn profile(p: &mut Probe, ordner: &Path) {
+    // Marken in der Liste erklaeren sich beim Zeigen
+    p.ruhe();
+    let moe = unterstes(p.finden("MoE").into_iter()).unwrap();
+    p.bild(vec![Event::PointerMoved(moe)]);
+    p.ruhe();
+    let erklaert = p.knoten.iter().filter_map(|k| k.label().or(k.value())).any(|t| t.starts_with("Mixture of Experts"));
+    assert!(erklaert, "Hinweis zu MoE fehlt");
     let datei = |name: &str| ordner.join("profile").join("alpha").join(format!("{name}.json"));
     p.klick("alpha");
     p.klick("Neues Profil mit den aktuellen Werten");
