@@ -1,6 +1,7 @@
 //! Der Aufruf von llama-server aus Modell, Profil und Speicherplan.
 
 use crate::analyse::Analyse;
+use crate::arbeitsordner::{BEFEHL_SEKUNDEN, Stufe};
 use crate::argumente;
 use crate::konfig::{self, Einstellungen, Modell, Profil};
 use crate::plan::{Modus, Plan};
@@ -15,8 +16,10 @@ fn mcp_server(e: &Einstellungen) -> Option<String> {
     if e.websuche {
         server.insert("exa".into(), json!({"command": exe, "args": ["--websuche"], "timeout_ms": 45_000}));
     }
-    if e.dateien == "ordner" {
-        server.insert("ordner".into(), json!({"command": exe, "args": ["--arbeitsordner", konfig::arbeitsordner(e)]}));
+    if Stufe::aus(&e.dateien).is_some() {
+        let argumente = json!(["--arbeitsordner", konfig::arbeitsordner(e), e.dateien]);
+        let ms = (BEFEHL_SEKUNDEN + 10) * 1000;
+        server.insert("pc".into(), json!({"command": exe, "args": argumente, "timeout_ms": ms}));
     }
     (!server.is_empty()).then(|| json!({"mcpServers": server}).to_string())
 }
@@ -75,11 +78,6 @@ pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, e: &Einstell
     }
     add(&[&"--seed", &q.seed, &"-n", &q.n_predict]);
     // Der Chat fragt vor jedem Aufruf, bis man ein Werkzeug dauerhaft erlaubt
-    match e.dateien.as_str() {
-        "lesen" => add(&[&"--tools", &"read_file,file_glob_search,grep_search,get_info"]),
-        "alles" => add(&[&"--tools", &"all"]),
-        _ => {}
-    }
     if let Some(server) = mcp_server(e) {
         add(&[&"--mcp-servers-json", &server]);
     }
@@ -111,11 +109,11 @@ mod tests {
             let e = Einstellungen { dateien: dateien.into(), websuche: true, ..Default::default() };
             bauen(&modell, &a, &p, &Plan::default(), &e)
         };
-        let lesen = werkzeuge("lesen").join(" ");
-        assert!(lesen.contains("--tools read_file") && !lesen.contains("write") && !lesen.contains("exec"), "{lesen}");
-        assert!(werkzeuge("alles").join(" ").contains("--tools all"));
-        let nur_ordner = werkzeuge("ordner").join(" ");
-        assert!(nur_ordner.contains("--arbeitsordner") && !nur_ordner.contains("--tools"), "{nur_ordner}");
+        for stufe in ["ordner", "lesen", "alles"] {
+            let w = werkzeuge(stufe).join(" ");
+            assert!(w.contains("--arbeitsordner") && w.contains(&format!("\"{stufe}\"")) && !w.contains("--tools"), "{w}");
+        }
+        assert!(!werkzeuge("unsinn").join(" ").contains("--arbeitsordner"));
         let mit_suche = werkzeuge("aus");
         let i = mit_suche.iter().position(|t| t == "--mcp-servers-json").unwrap();
         let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();

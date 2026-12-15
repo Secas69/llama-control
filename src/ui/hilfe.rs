@@ -131,7 +131,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Agent-Modus",
-        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Nur ein Ordner“: Dateien lesen und schreiben, aber nur in diesem einen Ordner. „Überall lesen“: alle Dateien auf dem PC lesen, nichts ändern. „Darf alles“: überall lesen und ändern und Befehle ausführen. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
+        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Nur ein Ordner“: Dateien lesen und schreiben, aber nur in diesem einen Ordner. „Überall lesen“: alle Dateien auf dem PC lesen, nichts ändern. „Darf alles“: überall lesen und ändern und Befehle ausführen. Nennst du keinen Ordner, gilt immer der Arbeitsordner. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
         "Nur ein Ordner. Leg dort nur Dateien hinein, die das Modell ändern darf.",
     ),
     (

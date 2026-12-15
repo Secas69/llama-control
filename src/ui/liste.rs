@@ -10,6 +10,7 @@ use crate::konfig::{self, Modell};
 use crate::speicher::gb;
 use crate::{system, weiche};
 use eframe::egui::{self, Color32, RichText, Vec2};
+use std::path::Path;
 
 impl App {
     pub(super) fn modellliste(&mut self, ui: &mut egui::Ui, z: &Zustand) {
@@ -60,11 +61,12 @@ impl App {
                 self.einstellen(|e| e.dateien = dateien);
             }
         });
-        if self.einst.dateien == "ordner" {
+        if self.einst.dateien != "aus" {
+            hinweis(ui, "Arbeitsordner, hier legt das Modell Dateien ab:");
             ui.horizontal(|ui| {
                 let ordner = konfig::arbeitsordner(&self.einst);
-                let name = ordner.file_name().map_or_else(|| ordner.display().to_string(), |n| n.to_string_lossy().into_owned());
-                gekuerzt(ui, RichText::new(name).small().weak(), ui.available_width() - 90.0).on_hover_text(ordner.display().to_string());
+                gekuerzt(ui, RichText::new(pfadende(&ordner)).small(), ui.available_width() - 90.0)
+                    .on_hover_text(ordner.display().to_string());
                 if symbolknopf(ui, true, symbol::ORDNER_OEFFNEN, "Arbeitsordner im Explorer öffnen").clicked() {
                     let _ = std::fs::create_dir_all(&ordner);
                     system::im_explorer(&ordner);
@@ -108,6 +110,13 @@ impl App {
             }
         });
     }
+}
+
+/// Das Ende eines langen Pfads, denn dort steht, welcher Ordner es ist
+fn pfadende(pfad: &Path) -> String {
+    let ganz = pfad.display().to_string();
+    let teile: Vec<_> = pfad.iter().map(|t| t.to_string_lossy()).collect();
+    if ganz.chars().count() <= 26 || teile.len() < 3 { ganz } else { format!("…\\{}", teile[teile.len() - 1]) }
 }
 
 /// Ein Modell in der Liste: Name und Merkmale, ganz anklickbar

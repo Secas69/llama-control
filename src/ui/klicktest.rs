@@ -183,7 +183,7 @@ fn einstellungen(p: &mut Probe) {
     assert!(konfig::einstellungen_laden().websuche);
     p.klick_liste("aus", "nur ein Ordner");
     assert_eq!(konfig::einstellungen_laden().dateien, "ordner");
-    assert!(p.sichtbar("arbeitsordner"));
+    assert!(p.sichtbar("…\\arbeitsordner") && p.sichtbar("Anderen Arbeitsordner wählen"));
     p.klick_liste("nur ein Ordner", "überall lesen");
     assert_eq!(konfig::einstellungen_laden().dateien, "lesen");
     assert!(p.sichtbar("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."));
