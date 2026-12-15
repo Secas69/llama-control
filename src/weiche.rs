@@ -2,7 +2,8 @@
 //!   GET  /health, /v1/models
 //!   POST /v1/chat/completions, /v1/completions  → laedt das verlangte Modell bei Bedarf, reicht an llama-server weiter
 //!   POST /v1/images/generations                → Bild ueber ComfyUI (FLUX); das Sprachmodell wird dafuer entladen
-//! Grafikspeicher gibt es nur einmal: Wechsel zwischen Sprachmodell und ComfyUI laufen nacheinander (GPU-Sperre).
+//! Grafikspeicher gibt es nur einmal: Wechsel zwischen Sprachmodellen und ComfyUI laufen nacheinander (GPU-Sperre)
+//! und warten, bis laufende Antworten fertig sind. Automatisches Laden laesst sich abschalten.
 
 use crate::comfy::{self, Auftrag};
 use crate::kern::{Art, Befehl, Geteilt};
@@ -11,14 +12,94 @@ use crate::{litellm, plan};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// immer nur ein Wechsel zwischen Sprachmodell und ComfyUI zur selben Zeit
 static GPU_SPERRE: Mutex<()> = Mutex::new(());
+/// Antworten, die der llama-server gerade ueber die Weiche schreibt
+static ANTWORTEN: Laufende = Laufende::neu();
+/// so lange wartet ein Wechsel hoechstens auf laufende Antworten
+const WARTEN_AUF_ANTWORTEN: Duration = Duration::from_secs(20 * 60);
+static AUTO_LADEN: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(konfig::einstellungen_laden().auto_wechsel));
 /// Faehigkeiten je Modell-id aus der GGUF, einmal gelesen
 static GELESEN: LazyLock<Mutex<HashMap<String, Faehigkeiten>>> = LazyLock::new(Default::default);
+
+// ---------------------------------------------------------------- Automatisches Laden
+
+/// Duerfen Anfragen Modelle laden, wechseln und Bilder rechnen?
+pub fn auto_laden() -> bool {
+    AUTO_LADEN.load(Ordering::Relaxed)
+}
+
+pub fn auto_laden_setzen(an: bool, z: &Geteilt) {
+    AUTO_LADEN.store(an, Ordering::Relaxed);
+    konfig::einstellungen_aendern(|e| e.auto_wechsel = an);
+    let text = if an { "Automatisches Laden ist an" } else { "Automatisches Laden ist aus: Anfragen laden kein Modell mehr" };
+    z.lock().unwrap().log(text, Art::Info);
+}
+
+/// Zaehlt laufende Antworten; ein Wechsel wartet, bis keine mehr laeuft
+struct Laufende {
+    zahl: Mutex<usize>,
+    fertig: Condvar,
+}
+
+/// Solange dieser Wert lebt, gilt die Antwort als laufend (auch bei Abbruch der Gegenstelle wird er frei)
+struct Laufend<'a>(&'a Laufende);
+
+impl Laufende {
+    const fn neu() -> Laufende {
+        Laufende { zahl: Mutex::new(0), fertig: Condvar::new() }
+    }
+
+    fn zahl(&self) -> usize {
+        *self.zahl.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn beginnen(&self) -> Laufend<'_> {
+        *self.zahl.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Laufend(self)
+    }
+
+    /// true, sobald nichts mehr laeuft; false nach Ablauf der Frist
+    fn abwarten(&self, frist: Duration) -> bool {
+        let zahl = self.zahl.lock().unwrap_or_else(|e| e.into_inner());
+        let (zahl, _) = self.fertig.wait_timeout_while(zahl, frist, |n| *n > 0).unwrap_or_else(|e| e.into_inner());
+        *zahl == 0
+    }
+}
+
+impl Drop for Laufend<'_> {
+    fn drop(&mut self) {
+        *self.0.zahl.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.fertig.notify_all();
+    }
+}
+
+/// HTTP-Code und Meldung
+type Absage = (u16, String);
+
+/// Vor jedem Wechsel (mit gehaltener GPU-Sperre): erlaubt? Dann laufende Antworten zu Ende schreiben lassen.
+fn wechsel_vorbereiten(wofuer: &str, z: &Geteilt) -> Result<(), Absage> {
+    // 400 statt 503: Programme versuchen es sonst immer wieder
+    let erlaubt = || {
+        let text = || (400, format!("{wofuer}: automatisches Laden ist in Llama Control ausgeschaltet."));
+        auto_laden().then_some(()).ok_or_else(text)
+    };
+    erlaubt()?;
+    let n = ANTWORTEN.zahl();
+    if n > 0 {
+        z.lock().unwrap().log(format!("Weiche: {wofuer} wartet auf {n} laufende Antwort(en)"), Art::Info);
+        if !ANTWORTEN.abwarten(WARTEN_AUF_ANTWORTEN) {
+            return Err((503, format!("{wofuer}: das geladene Modell ist seit 20 Minuten beschäftigt.")));
+        }
+        erlaubt()?; // kann inzwischen ausgeschaltet worden sein
+    }
+    Ok(())
+}
 
 // ---------------------------------------------------------------- Modellliste
 
@@ -131,9 +212,10 @@ fn behandeln(mut anfrage: tiny_http::Request, z: &Geteilt, kern: &Sender<Befehl>
                 return fehler(anfrage, 400, "Feld `model` fehlt.");
             };
             let modell = modell.rsplit('/').next().unwrap_or(modell).to_string();
-            if let Err(e) = sprachmodell_bereit(&modell, z, kern) {
-                return fehler(anfrage, 503, &e);
-            }
+            let _laufend = match sprachmodell_bereit(&modell, z, kern) {
+                Ok(l) => l,
+                Err((code, e)) => return fehler(anfrage, code, &e),
+            };
             let ziel_pfad = if pfad.starts_with("/v1") { pfad.clone() } else { format!("/v1{pfad}") };
             weiterreichen(anfrage, z, &ziel_pfad, koerper);
         }
@@ -141,7 +223,7 @@ fn behandeln(mut anfrage: tiny_http::Request, z: &Geteilt, kern: &Sender<Befehl>
             let (_, wert) = koerper_lesen(&mut anfrage);
             match bild_erzeugen(&wert, z, kern) {
                 Ok(v) => json_antwort(anfrage, 200, v),
-                Err(e) => fehler(anfrage, 500, &e),
+                Err((code, e)) => fehler(anfrage, code, &e),
             }
         }
         _ => fehler(anfrage, 404, "Unbekannter Pfad."),
@@ -149,47 +231,43 @@ fn behandeln(mut anfrage: tiny_http::Request, z: &Geteilt, kern: &Sender<Befehl>
 }
 
 /// Wartet, bis `modell` im llama-server bereit ist; laedt es bei Bedarf.
-fn sprachmodell_bereit(modell: &str, z: &Geteilt, kern: &Sender<Befehl>) -> Result<(), String> {
+/// Die Antwort gilt ab hier als laufend, noch bevor die GPU-Sperre frei wird: kein Wechsel kommt dazwischen.
+fn sprachmodell_bereit(modell: &str, z: &Geteilt, kern: &Sender<Befehl>) -> Result<Laufend<'static>, Absage> {
     let daten = konfig::modelle_laden();
-    if !daten.modelle.iter().any(|m| m.id == modell) {
-        return Err(format!("Unbekanntes Modell `{modell}`."));
-    }
+    let Some(eintrag) = daten.modelle.iter().find(|m| m.id == modell) else {
+        return Err((404, format!("Unbekanntes Modell `{modell}`.")));
+    };
     let _sperre = GPU_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
     let jetzt = z.lock().unwrap().clone();
     let gleiches = jetzt.modell_id.as_deref() == Some(modell);
     if gleiches && jetzt.laeuft && jetzt.bereit {
-        return Ok(());
+        return Ok(ANTWORTEN.beginnen());
     }
     if !(gleiches && jetzt.laeuft) {
-        if !konfig::einstellungen_laden().auto_wechsel {
-            return Err(format!(
-                "Modell `{modell}` ist nicht geladen (geladen: {}); automatischer Wechsel ist aus.",
-                jetzt.modell_id.unwrap_or_else(|| "keins".into())
-            ));
-        }
+        wechsel_vorbereiten(&format!("Laden von {}", eintrag.anzeige()), z)?;
         comfy::freigeben();
         z.lock().unwrap().log(format!("Weiche: lade {modell} für eine Anfrage"), Art::Info);
         let (tx, rx) = channel();
         kern.send(Befehl::Wechsel { modell: modell.to_string(), profil: None, antwort: Some(tx) })
-            .map_err(|_| "Steuerung beendet.".to_string())?;
+            .map_err(|_| (503, "Steuerung beendet.".to_string()))?;
         match rx.recv_timeout(Duration::from_secs(120)) {
             Ok((true, _)) => {}
-            Ok((false, m)) => return Err(format!("Laden von `{modell}` fehlgeschlagen: {m}")),
-            Err(_) => return Err("Zeitüberschreitung beim Wechsel.".into()),
+            Ok((false, m)) => return Err((503, format!("Laden von `{modell}` fehlgeschlagen: {m}"))),
+            Err(_) => return Err((503, "Zeitüberschreitung beim Wechsel.".into())),
         }
     }
     let t = Instant::now();
     loop {
         let s = z.lock().unwrap().clone();
         if s.modell_id.as_deref() == Some(modell) && s.laeuft && s.bereit {
-            return Ok(());
+            return Ok(ANTWORTEN.beginnen());
         }
         let anlauf = t.elapsed().as_secs() < 8;
         if !s.laeuft && !anlauf {
-            return Err(format!("`{modell}` ist beim Laden beendet worden (siehe Protokoll)."));
+            return Err((503, format!("`{modell}` ist beim Laden beendet worden (siehe Protokoll).")));
         }
         if t.elapsed().as_secs() > 600 {
-            return Err(format!("`{modell}` wurde in 10 Minuten nicht bereit."));
+            return Err((503, format!("`{modell}` wurde in 10 Minuten nicht bereit.")));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -240,7 +318,7 @@ fn weiterreichen(anfrage: tiny_http::Request, z: &Geteilt, pfad: &str, koerper: 
 
 // ---------------------------------------------------------------- Bilder
 
-fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Sender<Befehl>) -> Result<Value, String> {
+fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Sender<Befehl>) -> Result<Value, Absage> {
     let b = comfy::bilder_laden();
     let id = anfrage.get("model").and_then(|m| m.as_str()).unwrap_or("");
     let id = id.rsplit('/').next().unwrap_or(id);
@@ -249,10 +327,10 @@ fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Sender<Befehl>) -> Result<
         .iter()
         .find(|m| m.id == id || litellm::name_bild(m).rsplit('/').next() == Some(id))
         .or_else(|| if id.is_empty() { b.bildmodelle.first() } else { None })
-        .ok_or_else(|| format!("Unbekanntes Bildmodell `{id}`."))?;
+        .ok_or_else(|| (404, format!("Unbekanntes Bildmodell `{id}`.")))?;
     let mut prompt = anfrage.get("prompt").and_then(|p| p.as_str()).unwrap_or("").trim().to_string();
     if prompt.is_empty() {
-        return Err("Feld `prompt` fehlt.".into());
+        return Err((400, "Feld `prompt` fehlt.".into()));
     }
     if !m.vorspann.is_empty() && !prompt.to_lowercase().contains(&m.vorspann.trim().trim_end_matches(',').to_lowercase()) {
         prompt = format!("{}{}", m.vorspann, prompt);
@@ -271,15 +349,39 @@ fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Sender<Befehl>) -> Result<
     let auftrag = Auftrag { prompt, breite, hoehe, anzahl, seed };
 
     let _sperre = GPU_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+    wechsel_vorbereiten(&format!("Bild mit {}", m.name), z)?;
     // Grafikspeicher frei machen: Sprachmodell entladen
     if z.lock().unwrap().laeuft {
         z.lock().unwrap().log("Weiche: Sprachmodell wird für ein Bild entladen", Art::Info);
         let (tx, rx) = channel();
-        kern.send(Befehl::Stopp { antwort: Some(tx) }).map_err(|_| "Steuerung beendet.".to_string())?;
-        let _ = rx.recv_timeout(Duration::from_secs(60));
+        kern.send(Befehl::Stopp { antwort: Some(tx) }).map_err(|_| (503, "Steuerung beendet.".to_string()))?;
+        if let Ok((false, m)) = rx.recv_timeout(Duration::from_secs(60)) {
+            return Err((503, format!("Sprachmodell lässt sich nicht entladen: {m}")));
+        }
     }
-    comfy::sicherstellen(&b, z)?;
-    let daten = comfy::rechnen(&b, m, &auftrag, z)?;
+    let daten = comfy::sicherstellen(&b, z).and_then(|()| comfy::rechnen(&b, m, &auftrag, z)).map_err(|e| (500, e))?;
     let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     Ok(json!({"created": jetzt, "data": daten}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wechsel_wartet_auf_antworten() {
+        let l = Laufende::neu();
+        assert!(l.abwarten(Duration::ZERO));
+        let (a, b) = (l.beginnen(), l.beginnen());
+        drop(a);
+        assert!(!l.abwarten(Duration::from_millis(20)), "eine Antwort laeuft noch");
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(b);
+            });
+            assert!(l.abwarten(Duration::from_secs(10)));
+        });
+        assert_eq!(l.zahl(), 0);
+    }
 }

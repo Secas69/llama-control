@@ -431,6 +431,14 @@ impl App {
                         .text(format!("lädt … {} % · {} s", zustand.fortschritt, zustand.sekunden)),
                 );
             }
+            ui.separator();
+            let mut auto = weiche::auto_laden();
+            let hilfe = "An: Verlangt OpenCode oder ein anderes Programm ein Modell, wird es geladen oder gewechselt; laufende Antworten \
+                         werden vorher fertig. Auch Bilder sind dann möglich.\n\
+                         Aus (z. B. beim Spielen): Anfragen laden nichts, nur das schon geladene Modell antwortet.";
+            if ui.checkbox(&mut auto, "Modelle bei Anfragen automatisch laden").on_hover_text(hilfe).changed() {
+                weiche::auto_laden_setzen(auto, &self.z);
+            }
         });
     }
 

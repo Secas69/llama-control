@@ -138,7 +138,9 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   `GET /v1/models` listet alle vorhandenen Modelle aus `modelle.json` mit Kontext und Fähigkeiten.
   `POST /v1/chat/completions` lädt das verlangte Modell, wenn ein anderes läuft (`auto_wechsel`), und streamt die
   Antwort durch. `POST /v1/images/generations` erzeugt Bilder über ComfyUI; läuft ComfyUI nicht, startet die Weiche
-  es unsichtbar (Log `logs\comfyui.log`). Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
+  es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
+  Der Schalter „Modelle bei Anfragen automatisch laden“ (Reiter Modelle, Infobereich, `POST 8099/auto_laden?an=0`)
+  schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
   Bildmodelle stehen in `bilder.json` (wird beim ersten Mal angelegt; LoRA und Vorspann je Eintrag möglich).
 - **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
   Abweichungen in `modelle.json` mit `"werkzeuge": false` bzw. `"denken": false`.

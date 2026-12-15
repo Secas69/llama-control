@@ -4,7 +4,7 @@
 
 use crate::api::UiWunsch;
 use crate::kern::{Befehl, Geteilt};
-use crate::{konfig, system};
+use crate::{konfig, system, weiche};
 use std::sync::mpsc::Sender;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -102,6 +102,7 @@ fn lauf(
         let _ = wechsel.append(p);
     }
     let autostart = CheckMenuItem::new("Mit Windows starten", true, system::autostart_an(), None);
+    let auto = CheckMenuItem::new("Modelle bei Anfragen laden", true, weiche::auto_laden(), None);
     let dunkel = CheckMenuItem::new("Dunkler Modus", true, dunkel_an.load(std::sync::atomic::Ordering::Relaxed), None);
     let beenden = MenuItem::new("Steuerung beenden", true, None);
     let menue = Menu::new();
@@ -113,6 +114,7 @@ fn lauf(
         &neustart,
         &PredefinedMenuItem::separator(),
         &wechsel,
+        &auto,
         &PredefinedMenuItem::separator(),
         &autostart,
         &dunkel,
@@ -184,6 +186,9 @@ fn lauf(
             } else if id == autostart.id() {
                 let _ = system::autostart_umschalten();
                 autostart.set_checked(system::autostart_an());
+            } else if id == auto.id() {
+                weiche::auto_laden_setzen(!weiche::auto_laden(), &z);
+                weck();
             } else if id == dunkel.id() {
                 let _ = ui.send(UiWunsch::Dunkel);
                 weck();
@@ -196,6 +201,7 @@ fn lauf(
         }
         if msg.message == WM_TIMER {
             let zustand = z.lock().unwrap().clone();
+            auto.set_checked(weiche::auto_laden());
             dunkel.set_checked(dunkel_an.load(std::sync::atomic::Ordering::Relaxed));
             if zustand.stand != letzter_stand {
                 letzter_stand = zustand.stand;

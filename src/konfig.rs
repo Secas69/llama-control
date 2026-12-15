@@ -397,7 +397,7 @@ pub struct Einstellungen {
     pub profil_je_modell: BTreeMap<String, String>,
     /// OpenAI-kompatibler Eingang fuer LiteLLM (Chat mit Modellwechsel, Bilder ueber ComfyUI)
     pub weiche_port: u16,
-    /// Chat-Anfrage fuer ein anderes Modell: dieses automatisch laden
+    /// Anfragen an die Weiche duerfen Modelle laden und wechseln (Schalter im Fenster und im Infobereich)
     pub auto_wechsel: bool,
     /// LiteLLM mit der Steuerung starten
     pub litellm: bool,

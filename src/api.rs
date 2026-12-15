@@ -1,9 +1,10 @@
 //! Steuer-API auf http://127.0.0.1:8099:
 //!   GET  /status, /modelle, /protokoll, /health
 //!   POST /wechsel?modell=<id>, /start?modell=<id>, /stopp, /neustart, /fenster
+//!   POST /auto_laden?an=1 oder an=0: duerfen Anfragen an die Weiche Modelle laden?
 
 use crate::kern::{Befehl, Geteilt};
-use crate::konfig;
+use crate::{konfig, weiche};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -84,6 +85,7 @@ fn behandeln(
                 "modell": zustand.modell_id,
                 "modell_name": zustand.modell_name,
                 "api_port": zustand.api_port,
+                "auto_laden": weiche::auto_laden(),
                 "tok_s_prompt": zustand.tok_prompt,
                 "tok_s_ausgabe": zustand.tok_ausgabe,
             }),
@@ -152,6 +154,15 @@ fn behandeln(
                 return (200, json!({"ok": false, "meldung": "Es läuft kein Server."}));
             }
             (200, befehl_warten(kern, |a| Befehl::Neustart { antwort: Some(a) }))
+        }
+        ("POST", "/auto_laden") => {
+            let an = match werte.get("an").map(String::as_str) {
+                Some("1" | "true") => true,
+                Some("0" | "false") => false,
+                _ => return (400, json!({"ok": false, "meldung": "Parameter an fehlt (1 oder 0)"})),
+            };
+            weiche::auto_laden_setzen(an, z);
+            (200, json!({"ok": true, "auto_laden": an}))
         }
         ("POST", "/fenster") => {
             fenster_zeigen();
