@@ -20,6 +20,8 @@ pub enum Zweck {
     ComfyUI,
     /// Ordner mit allen Bildmodellen
     ComfyModelle,
+    /// darin darf der Chat lesen und schreiben
+    Arbeitsordner,
 }
 
 impl Zweck {
@@ -29,6 +31,7 @@ impl Zweck {
             Zweck::LlamaCpp => "Ordner für llama.cpp",
             Zweck::LiteLLM => "Ordner für LiteLLM",
             Zweck::ComfyUI => "Ordner mit ComfyUI portable, oder wohin es installiert werden soll",
+            Zweck::Arbeitsordner => "Arbeitsordner für den Chat: Darin darf das Modell lesen und schreiben",
             Zweck::ComfyModelle => "Ordner mit den Bildmodellen (darin checkpoints, loras, vae …)",
         }
     }
@@ -40,6 +43,7 @@ impl Zweck {
             Zweck::LlamaCpp => konfig::llama_ordner(),
             Zweck::LiteLLM => konfig::litellm_ordner(),
             Zweck::ComfyUI => comfy::einstellungen_laden().comfy_ordner.into(),
+            Zweck::Arbeitsordner => konfig::arbeitsordner(&konfig::einstellungen_laden()),
             Zweck::ComfyModelle => comfy::einstellungen_laden().modelle_pfad(),
         }
     }
@@ -97,6 +101,7 @@ impl App {
                 self.dienste.litellm_ordner_gewaehlt();
             }
             Zweck::ComfyUI => self.dienste.comfy_ordner_gewaehlt(pfad),
+            Zweck::Arbeitsordner => self.einstellen(|e| e.arbeitsordner = text),
             Zweck::ComfyModelle => self.dienste.comfy_modelle_gewaehlt(text),
         }
     }

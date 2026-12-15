@@ -131,8 +131,8 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Agent-Modus",
-        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Darf lesen“: Dateien suchen und lesen. „Darf alles“: auch Dateien ändern und Befehle ausführen. Es gibt keine Grenze auf einen Ordner, es gelten deine eigenen Rechte. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
-        "Aus. Zum Programmieren ist OpenCode besser, es arbeitet in einem Projektordner.",
+        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Nur ein Ordner“: Dateien lesen und schreiben, aber nur in diesem einen Ordner. „Überall lesen“: alle Dateien auf dem PC lesen, nichts ändern. „Darf alles“: überall lesen und ändern und Befehle ausführen. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
+        "Nur ein Ordner. Leg dort nur Dateien hinein, die das Modell ändern darf.",
     ),
     (
         "Entladen nach",

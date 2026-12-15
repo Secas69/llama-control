@@ -181,7 +181,10 @@ fn einstellungen(p: &mut Probe) {
     assert_eq!(konfig::einstellungen_laden().entladen_nach_min, 60);
     p.klick("Websuche im Chat");
     assert!(konfig::einstellungen_laden().websuche);
-    p.klick_liste("aus", "darf lesen");
+    p.klick_liste("aus", "nur ein Ordner");
+    assert_eq!(konfig::einstellungen_laden().dateien, "ordner");
+    assert!(p.sichtbar("arbeitsordner"));
+    p.klick_liste("nur ein Ordner", "überall lesen");
     assert_eq!(konfig::einstellungen_laden().dateien, "lesen");
     assert!(p.sichtbar("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."));
     p.klick("Bei Anfragen laden");

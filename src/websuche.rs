@@ -10,12 +10,6 @@ use std::time::Duration;
 const EXA: &str = "https://mcp.exa.ai/mcp";
 const SITZUNG: &str = "Mcp-Session-Id";
 
-/// Wert fuer `--mcp-servers-json` von llama-server
-pub fn fuer_llama_server() -> String {
-    let exe = std::env::current_exe().unwrap_or_default();
-    json!({"mcpServers": {"exa": {"command": exe, "args": ["--websuche"], "timeout_ms": 45_000}}}).to_string()
-}
-
 pub fn lauf() {
     let agent = netz::agent(Duration::from_secs(40));
     let mut sitzung = None;

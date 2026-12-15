@@ -51,6 +51,11 @@ pub fn litellm_ordner() -> PathBuf {
     ordner().litellm
 }
 
+/// Hier darf der Chat lesen und schreiben, wenn er auf einen Ordner beschraenkt ist
+pub fn arbeitsordner(e: &Einstellungen) -> PathBuf {
+    if e.arbeitsordner.is_empty() { daten_pfad("arbeitsordner") } else { PathBuf::from(&e.arbeitsordner) }
+}
+
 /// Ordner in den Einstellungen aendern; gilt sofort
 pub fn ordner_setzen(aendern: impl FnOnce(&mut Einstellungen)) -> Einstellungen {
     let e = einstellungen_aendern(aendern);

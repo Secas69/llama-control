@@ -8,7 +8,7 @@ use crate::analyse::Analyse;
 use crate::kern::Zustand;
 use crate::konfig::{self, Modell};
 use crate::speicher::gb;
-use crate::weiche;
+use crate::{system, weiche};
 use eframe::egui::{self, Color32, RichText, Vec2};
 
 impl App {
@@ -53,18 +53,32 @@ impl App {
         ui.horizontal(|ui| {
             hinweis(ui, "Agent-Modus");
             hilfe::info(ui, "Agent-Modus");
-            let wahl = [("aus", "aus"), ("lesen", "darf lesen"), ("alles", "darf alles")];
+            let wahl = [("aus", "aus"), ("ordner", "nur ein Ordner"), ("lesen", "überall lesen"), ("alles", "darf alles")];
             let mut dateien = self.einst.dateien.clone();
             let anzeige = wahl.iter().find(|w| w.0 == dateien).map_or("aus", |w| w.1);
-            if klappliste(ui, "dateien", 130.0, &mut dateien, anzeige, wahl.map(|(w, text)| (w.to_string(), text.to_string()))) {
+            if klappliste(ui, "dateien", 150.0, &mut dateien, anzeige, wahl.map(|(w, text)| (w.to_string(), text.to_string()))) {
                 self.einstellen(|e| e.dateien = dateien);
             }
         });
+        if self.einst.dateien == "ordner" {
+            ui.horizontal(|ui| {
+                let ordner = konfig::arbeitsordner(&self.einst);
+                let name = ordner.file_name().map_or_else(|| ordner.display().to_string(), |n| n.to_string_lossy().into_owned());
+                gekuerzt(ui, RichText::new(name).small().weak(), ui.available_width() - 90.0).on_hover_text(ordner.display().to_string());
+                if symbolknopf(ui, true, symbol::ORDNER_OEFFNEN, "Arbeitsordner im Explorer öffnen").clicked() {
+                    let _ = std::fs::create_dir_all(&ordner);
+                    system::im_explorer(&ordner);
+                }
+                if symbolknopf(ui, self.ordner.frei(), symbol::ORDNER, "Anderen Arbeitsordner wählen").clicked() {
+                    self.ordner.oeffnen(Zweck::Arbeitsordner);
+                }
+            });
+        }
         let gefahr = match (self.einst.dateien.as_str(), self.einst.websuche) {
             ("alles", _) => {
                 Some("Das Modell kann Dateien ändern und Befehle ausführen. Lies jede Nachfrage im Chat, bevor du sie erlaubst.")
             }
-            ("lesen", true) => Some("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."),
+            ("lesen" | "ordner", true) => Some("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."),
             _ => None,
         };
         if let Some(text) = gefahr {

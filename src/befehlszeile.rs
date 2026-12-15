@@ -1,10 +1,10 @@
-//! Aufrufe ohne Fenster: `--mcp`, `--websuche`, `--plan [Modell-id]`, `--update-pruefen`. In Debug-Builds auch
+//! Aufrufe ohne Fenster: `--mcp`, `--websuche`, `--arbeitsordner <Ordner>`, `--plan [Modell-id]`, `--update-pruefen`. In Debug-Builds auch
 //! `--einrichten …` (Schritte der Einrichtung) und der Ersatz fuer llama-server (`attrappe`).
 
 use crate::analyse::Analyse;
 use crate::konfig::{self, Modell};
 use crate::speicher::{Speicher, gb};
-use crate::{llamacpp, mcp, plan, startbefehl, websuche};
+use crate::{arbeitsordner, llamacpp, mcp, plan, startbefehl, websuche};
 use std::time::Instant;
 
 /// Fuehrt einen solchen Aufruf aus; false, wenn das Fenster gemeint ist
@@ -29,6 +29,9 @@ pub fn ausfuehren(argv: &[String]) -> bool {
         mcp::lauf();
     } else if stelle("--websuche").is_some() {
         websuche::lauf();
+    } else if let Some(i) = stelle("--arbeitsordner") {
+        let Some(ordner) = argv.get(i + 1) else { return true };
+        arbeitsordner::lauf(ordner.as_ref());
     } else if stelle("--update-pruefen").is_some() {
         print!("{}", llamacpp::pruefen_text());
     } else if let Some(i) = stelle("--plan") {

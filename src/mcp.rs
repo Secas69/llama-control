@@ -19,13 +19,18 @@ const VERSION: &str = "2025-06-18";
 
 pub fn lauf() {
     let steuerung = Fernsteuerung { port: konfig::modelle_laden().api_port };
+    bedienen(|methode, parameter| beantworten(&steuerung, methode, parameter));
+}
+
+/// Liest Anfragen von stdin und schreibt die Antworten nach stdout; `Err` heisst unbekannte Methode
+pub fn bedienen(beantworten: impl Fn(&str, &Value) -> Result<Value, String>) {
     let mut ausgang = std::io::stdout().lock();
     for zeile in std::io::stdin().lock().lines().map_while(Result::ok).filter(|z| !z.trim().is_empty()) {
         let antwort = match serde_json::from_str::<Value>(&zeile) {
             Err(_) => json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}),
             Ok(anfrage) => {
                 let Some(id) = anfrage.get("id") else { continue }; // Benachrichtigung
-                match beantworten(&steuerung, felder::text(&anfrage, "method"), &anfrage["params"]) {
+                match beantworten(felder::text(&anfrage, "method"), &anfrage["params"]) {
                     Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
                     Err(m) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": m}}),
                 }
@@ -36,15 +41,24 @@ pub fn lauf() {
     }
 }
 
+/// Antwort auf „initialize“
+pub fn begruessung(parameter: &Value, name: &str, anleitung: &str) -> Value {
+    json!({
+        "protocolVersion": parameter.get("protocolVersion").and_then(Value::as_str).unwrap_or(VERSION),
+        "capabilities": {"tools": {"listChanged": false}},
+        "serverInfo": {"name": name, "version": env!("CARGO_PKG_VERSION")},
+        "instructions": anleitung
+    })
+}
+
 /// Fehler = unbekannte Methode. Scheitert ein Werkzeug, steht das im Ergebnis.
 fn beantworten(steuerung: &Fernsteuerung, methode: &str, parameter: &Value) -> Result<Value, String> {
     Ok(match methode {
-        "initialize" => json!({
-            "protocolVersion": parameter.get("protocolVersion").and_then(Value::as_str).unwrap_or(VERSION),
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "llama-control", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Steuert die lokalen llama.cpp-Modelle über Llama Control. Vor dem Start mit `speicherplan` prüfen, ob es passt (ampel). Laufende Modelle belegen die GPU; `wechseln` stoppt das alte Modell. Nie ohne Auftrag ein Modell stoppen, das jemand benutzt."
-        }),
+        "initialize" => begruessung(
+            parameter,
+            "llama-control",
+            "Steuert die lokalen llama.cpp-Modelle über Llama Control. Vor dem Start mit `speicherplan` prüfen, ob es passt (ampel). Laufende Modelle belegen die GPU; `wechseln` stoppt das alte Modell. Nie ohne Auftrag ein Modell stoppen, das jemand benutzt.",
+        ),
         "ping" => json!({}),
         "tools/list" => json!({"tools": werkzeuge()}),
         "tools/call" => match aufrufen(steuerung, felder::text(parameter, "name"), &Angaben(&parameter["arguments"])) {
