@@ -112,7 +112,7 @@ Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Pla
 ## Fertige exe herunterladen
 
 Neueste Version: **https://github.com/viktoschi/llama-control/releases/latest** – dort liegt
-`LlamaControl-vX.Y.N-windows-x64.zip` (exe + README) mit SHA256-Datei.
+`LlamaControl-vX.Y.N-windows-x64.zip` (exe, README, Lizenz) mit SHA256-Datei.
 
 `.github/workflows/build.yml` baut auf GitHub Actions (Windows, Rust stable):
 
@@ -160,3 +160,7 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   freigeben, Protokoll, Bildmodelle als Formular mit Dateiauswahl aus den ComfyUI-Ordnern.
 - Endet die Steuerung, enden LiteLLM und ein von ihr gestartetes ComfyUI mit – auch wenn sie hart beendet wird
   (Windows-Job-Objekt). Ein laufendes Sprachmodell bleibt an.
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).

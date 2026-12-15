@@ -93,7 +93,7 @@ jobs:
         run: |
           $name = "LlamaControl-${{ steps.version.outputs.tag }}-windows-x64"
           New-Item -ItemType Directory -Path "paket\$name" | Out-Null
-          Copy-Item target\release\LlamaControl.exe, README.md "paket\$name\"
+          Copy-Item target\release\LlamaControl.exe, README.md, LICENSE "paket\$name\"
           Compress-Archive -Path "paket\$name\*" -DestinationPath "paket\$name.zip"
           $hash = (Get-FileHash "paket\$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Set-Content -Encoding ascii "paket\$name.zip.sha256"
