@@ -56,9 +56,7 @@ pub fn split_teile(erste: &Path) -> Vec<PathBuf> {
         let basis = &c[1];
         let anzahl: usize = c[2].parse().unwrap_or(1);
         let ordner = erste.parent().unwrap_or(Path::new("."));
-        return (1..=anzahl)
-            .map(|i| ordner.join(format!("{basis}-{i:05}-of-{anzahl:05}.gguf")))
-            .collect();
+        return (1..=anzahl).map(|i| ordner.join(format!("{basis}-{i:05}-of-{anzahl:05}.gguf"))).collect();
     }
     vec![erste.to_path_buf()]
 }
@@ -99,7 +97,7 @@ fn lies_wert<R: Read>(r: &mut R, typ: u32, behalten: bool) -> std::io::Result<We
             let v = u16::from_le_bytes([b[0], b[1]]);
             Wert::Zahl(if typ == 2 { v as f64 } else { v as i16 as f64 })
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             r.read_exact(&mut b[..4])?;
             let a = [b[0], b[1], b[2], b[3]];
             Wert::Zahl(match typ {
@@ -108,7 +106,7 @@ fn lies_wert<R: Read>(r: &mut R, typ: u32, behalten: bool) -> std::io::Result<We
                 _ => f32::from_le_bytes(a) as f64,
             })
         }
-        10 | 11 | 12 => {
+        10..=12 => {
             r.read_exact(&mut b)?;
             Wert::Zahl(match typ {
                 10 => u64::from_le_bytes(b) as f64,
@@ -152,10 +150,10 @@ fn lies_datei(pfad: &Path, index: usize, gguf: &mut Gguf) -> std::io::Result<()>
         let schluessel = lies_text(&mut r)?;
         let typ = lies_u32(&mut r)?;
         let wert = lies_wert(&mut r, typ, true)?;
-        if schluessel == "general.alignment" {
-            if let Some(z) = wert.zahl() {
-                ausrichtung = z as u64;
-            }
+        if schluessel == "general.alignment"
+            && let Some(z) = wert.zahl()
+        {
+            ausrichtung = z as u64;
         }
         gguf.meta.entry(schluessel).or_insert(wert);
     }
@@ -177,10 +175,7 @@ fn lies_datei(pfad: &Path, index: usize, gguf: &mut Gguf) -> std::io::Result<()>
     sortiert.sort_by_key(|&i| infos[i].2);
     let mut groessen = vec![0u64; infos.len()];
     for (k, &i) in sortiert.iter().enumerate() {
-        let ende = sortiert
-            .get(k + 1)
-            .map(|&j| infos[j].2)
-            .unwrap_or(daten_laenge);
+        let ende = sortiert.get(k + 1).map(|&j| infos[j].2).unwrap_or(daten_laenge);
         groessen[i] = ende.saturating_sub(infos[i].2);
     }
     let _ = r.seek(SeekFrom::Start(0));
@@ -219,11 +214,7 @@ impl Gguf {
     }
 
     pub fn architektur(&self) -> String {
-        self.meta
-            .get("general.architecture")
-            .and_then(|w| w.text())
-            .unwrap_or("?")
-            .to_string()
+        self.meta.get("general.architecture").and_then(|w| w.text()).unwrap_or("?").to_string()
     }
 
     pub fn arch_zahl(&self, schluessel: &str) -> Option<f64> {

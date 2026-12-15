@@ -1,0 +1,317 @@
+//! Ansicht der Dienste: gemeinsamer Rahmen mit Reitern, Protokoll, Entwuerfen und Hintergrundarbeit.
+//! Die Reiter selbst stehen in `litellm` und `comfy`.
+
+mod comfy;
+mod litellm;
+
+use super::elemente::*;
+use crate::kern::Geteilt;
+use crate::konfig::{self, Einstellungen};
+use crate::litellm::{AnbieterDatei, Version};
+use crate::{comfy as bilddienst, litellm as proxy, system};
+use eframe::egui::{self, RichText};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dienst {
+    LiteLLM,
+    ComfyUI,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reiter {
+    Uebersicht,
+    Modelle,
+    Anbieter,
+    Schluessel,
+    Bildmodelle,
+    Protokoll,
+    Konfiguration,
+}
+
+impl Reiter {
+    fn name(self) -> &'static str {
+        match self {
+            Reiter::Uebersicht => "Übersicht",
+            Reiter::Modelle => "Modelle",
+            Reiter::Anbieter => "Anbieter",
+            Reiter::Schluessel => "Schlüssel",
+            Reiter::Bildmodelle => "Bildmodelle",
+            Reiter::Protokoll => "Protokoll",
+            Reiter::Konfiguration => "config.yaml",
+        }
+    }
+}
+
+/// Eine Datei, die in einem Formular bearbeitet wird, bis sie gespeichert oder verworfen ist
+struct Entwurf<T> {
+    wert: Option<T>,
+    geaendert: bool,
+}
+
+impl<T> Entwurf<T> {
+    const fn neu() -> Entwurf<T> {
+        Entwurf { wert: None, geaendert: false }
+    }
+
+    /// Wert zum Bearbeiten (beim ersten Mal geladen) und der Merker „geaendert“
+    fn bearbeiten(&mut self, laden: impl FnOnce() -> T) -> (&mut T, &mut bool) {
+        (self.wert.get_or_insert_with(laden), &mut self.geaendert)
+    }
+
+    /// Der Wert, wenn es etwas zu speichern gibt
+    fn zu_speichern(&self) -> Option<&T> {
+        self.wert.as_ref().filter(|_| self.geaendert)
+    }
+
+    fn verwerfen(&mut self) {
+        *self = Entwurf::neu();
+    }
+}
+
+type Ergebnis = Result<String, String>;
+type Versionen = Option<Result<Vec<Version>, String>>;
+
+/// Antwort der letzten ComfyUI-Pruefung
+struct Erreichbar {
+    zuletzt: Option<Instant>,
+    ja: bool,
+    prueft: bool,
+}
+
+pub struct Dienste {
+    reiter: Reiter,
+    installiert: Arc<Mutex<Option<String>>>,
+    versionen: Arc<Mutex<Versionen>>,
+    wahl_version: String,
+    /// laufende Hintergrundarbeit (Text) und letztes Ergebnis
+    arbeit: Arc<Mutex<Option<String>>>,
+    ergebnis: Arc<Mutex<Option<Ergebnis>>>,
+    /// Protokoll: Lesezeit, Datei und Text
+    log: Option<(Instant, std::path::PathBuf, String)>,
+    modelle: Entwurf<konfig::ModellDatei>,
+    anbieter: Entwurf<AnbieterDatei>,
+    bilder: Entwurf<bilddienst::BildEinstellungen>,
+    env: Entwurf<Vec<(String, String)>>,
+    /// Nummern der Schluessel, deren Wert offen zu sehen ist
+    env_zeigen: Vec<usize>,
+    neu_index: Option<usize>,
+    comfy_dateien: Option<BTreeMap<&'static str, Vec<String>>>,
+    /// im Hintergrund geprueft, damit das Fenster nicht haengt
+    comfy_erreichbar: Arc<Mutex<Erreichbar>>,
+}
+
+impl Default for Dienste {
+    fn default() -> Self {
+        let installiert = Arc::new(Mutex::new(None));
+        let i = installiert.clone();
+        std::thread::spawn(move || {
+            let v = proxy::version_installiert();
+            *i.lock().unwrap() = v;
+        });
+        Dienste {
+            reiter: Reiter::Uebersicht,
+            installiert,
+            versionen: Default::default(),
+            wahl_version: String::new(),
+            arbeit: Default::default(),
+            ergebnis: Default::default(),
+            log: None,
+            modelle: Entwurf::neu(),
+            anbieter: Entwurf::neu(),
+            bilder: Entwurf::neu(),
+            env: Entwurf::neu(),
+            env_zeigen: Vec::new(),
+            neu_index: None,
+            comfy_dateien: None,
+            comfy_erreichbar: Arc::new(Mutex::new(Erreichbar { zuletzt: None, ja: false, prueft: false })),
+        }
+    }
+}
+
+impl Dienste {
+    pub fn zeigen(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, einst: &mut Einstellungen) {
+        let reiter: &[Reiter] = match dienst {
+            Dienst::LiteLLM => {
+                &[Reiter::Uebersicht, Reiter::Modelle, Reiter::Anbieter, Reiter::Schluessel, Reiter::Protokoll, Reiter::Konfiguration]
+            }
+            Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Protokoll],
+        };
+        if !reiter.contains(&self.reiter) {
+            self.reiter = Reiter::Uebersicht;
+        }
+        match dienst {
+            Dienst::LiteLLM => self.litellm_kopf(ui, z, einst),
+            Dienst::ComfyUI => self.comfy_kopf(ui, z),
+        }
+        if let Some(a) = self.arbeit.lock().unwrap().clone() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(a);
+            });
+        }
+        match &*self.ergebnis.lock().unwrap() {
+            Some(Ok(m)) => {
+                ui.label(RichText::new(m).color(GRUEN));
+            }
+            Some(Err(m)) => {
+                ui.label(RichText::new(m).color(ROT));
+            }
+            None => {}
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for r in reiter {
+                let an = self.reiter == *r;
+                let text = if an { RichText::new(r.name()).strong() } else { RichText::new(r.name()) };
+                if ui.add(egui::Button::selectable(an, text).min_size(egui::vec2(0.0, 28.0))).clicked() {
+                    self.reiter = *r;
+                }
+            }
+        });
+        ui.separator();
+        match (self.reiter, dienst) {
+            (Reiter::Uebersicht, Dienst::LiteLLM) => self.litellm_uebersicht(ui, z, einst),
+            (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui),
+            (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
+            (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &bilddienst::log_pfad()),
+            (Reiter::Modelle, _) => self.litellm_modelle(ui, z),
+            (Reiter::Anbieter, _) => self.litellm_anbieter(ui, z),
+            (Reiter::Schluessel, _) => self.litellm_schluessel(ui, z),
+            (Reiter::Bildmodelle, _) => self.comfy_bildmodelle(ui, z),
+            (Reiter::Konfiguration, _) => {
+                hinweis(ui, "Von Llama Control erzeugt (nur lesen). Ändern über die Reiter „Modelle“, „Anbieter“ und „Schlüssel“.");
+                nur_lesen(ui, std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
+            }
+        }
+    }
+
+    fn protokoll(&mut self, ui: &mut egui::Ui, pfad: &Path) {
+        if !self.log.as_ref().is_some_and(|(seit, p, _)| p == pfad && seit.elapsed().as_secs() < 2) {
+            self.log = Some((Instant::now(), pfad.to_path_buf(), system::datei_ende(pfad, 400)));
+        }
+        ui.horizontal(|ui| {
+            hinweis(ui, pfad.display().to_string());
+            if ui.small_button("Öffnen").clicked() {
+                system::im_editor(pfad);
+            }
+        });
+        nur_lesen(ui, self.log.as_ref().map(|l| l.2.clone()).unwrap_or_default(), true);
+    }
+
+    /// Unterer Rand der Formulare fuer Modelle, Anbieter und Bildmodelle: gemeinsam speichern oder verwerfen
+    fn abschluss(&mut self, ui: &mut egui::Ui, z: &Geteilt) {
+        let (speichern, verwerfen) = knopfleiste(ui, self.modelle.geaendert || self.anbieter.geaendert || self.bilder.geaendert);
+        if speichern {
+            match self.entwuerfe_schreiben() {
+                Ok(()) => self.uebernehmen(z, "Gespeichert"),
+                Err(e) => self.melden(Err(format!("Nicht gespeichert: {e}"))),
+            }
+        }
+        if verwerfen {
+            self.modelle.verwerfen();
+            self.anbieter.verwerfen();
+            self.bilder.verwerfen();
+        }
+    }
+
+    /// Schreibt jede geaenderte Datei; was geschrieben ist, gilt nicht mehr als Entwurf
+    fn entwuerfe_schreiben(&mut self) -> Result<(), String> {
+        if let Some(d) = self.modelle.zu_speichern() {
+            // nur die LiteLLM-Felder uebernehmen; das Fenster kann modelle.json inzwischen geaendert haben
+            let mut frisch = konfig::modelle_laden();
+            for m in frisch.modelle.iter_mut() {
+                if let Some(b) = d.modelle.iter().find(|x| x.id == m.id) {
+                    let vorgabe = proxy::name_lokal(&konfig::Modell { litellm_name: None, ..b.clone() });
+                    m.litellm = b.litellm;
+                    m.litellm_name = b.litellm_name.clone().filter(|n| *n != vorgabe);
+                    m.werkzeuge = b.werkzeuge;
+                    m.denken = b.denken;
+                }
+            }
+            konfig::modelle_speichern(&frisch).map_err(|e| format!("modelle.json: {e}"))?;
+        }
+        self.modelle.verwerfen();
+        if let Some(d) = self.anbieter.zu_speichern() {
+            proxy::anbieter_speichern(d).map_err(|e| format!("anbieter.json: {e}"))?;
+        }
+        self.anbieter.verwerfen();
+        if let Some(b) = self.bilder.zu_speichern() {
+            bilddienst::bilder_speichern(b).map_err(|e| format!("bilder.json: {e}"))?;
+        }
+        self.bilder.verwerfen();
+        Ok(())
+    }
+
+    /// Konfiguration neu schreiben und LiteLLM neu starten (im Hintergrund)
+    fn uebernehmen(&mut self, z: &Geteilt, was: &'static str) {
+        self.hintergrund("LiteLLM wird neu konfiguriert …", z, move |z| {
+            proxy::neu_starten(z);
+            Ok(format!("{was}; LiteLLM neu gestartet."))
+        });
+    }
+
+    fn melden(&self, e: Ergebnis) {
+        *self.ergebnis.lock().unwrap() = Some(e);
+    }
+
+    /// Laeuft gerade keine Hintergrundarbeit?
+    fn frei(&self) -> bool {
+        self.arbeit.lock().unwrap().is_none()
+    }
+
+    /// Laeuft ComfyUI (auch ausserhalb gestartet)? Fragt alle 3 s im Hintergrund nach.
+    pub fn comfy_an(&self) -> bool {
+        let mut c = self.comfy_erreichbar.lock().unwrap();
+        if !c.prueft && c.zuletzt.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+            c.prueft = true;
+            let ziel = self.comfy_erreichbar.clone();
+            std::thread::spawn(move || {
+                let ja = bilddienst::erreichbar(&bilddienst::bilder_laden().comfy_url);
+                *ziel.lock().unwrap() = Erreichbar { zuletzt: Some(Instant::now()), ja, prueft: false };
+            });
+        }
+        bilddienst::pid().is_some() || c.ja
+    }
+
+    /// Arbeit ausserhalb des Fensters; Text und Ergebnis stehen solange unter dem Kopf
+    fn hintergrund(&mut self, text: &str, z: &Geteilt, f: impl FnOnce(&Geteilt) -> Result<String, String> + Send + 'static) {
+        *self.arbeit.lock().unwrap() = Some(text.to_string());
+        *self.ergebnis.lock().unwrap() = None;
+        let (arbeit, ergebnis, z) = (self.arbeit.clone(), self.ergebnis.clone(), z.clone());
+        std::thread::spawn(move || {
+            let r = f(&z);
+            *ergebnis.lock().unwrap() = Some(r);
+            *arbeit.lock().unwrap() = None;
+        });
+    }
+}
+
+/// Langer Text zum Lesen und Markieren
+fn nur_lesen(ui: &mut egui::Ui, mut text: String, ans_ende: bool) {
+    egui::ScrollArea::vertical().id_salt("nur_lesen").max_height(520.0).stick_to_bottom(ans_ende).show(ui, |ui| {
+        ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).desired_width(f32::INFINITY));
+    });
+}
+
+/// Unterer Rand jedes Formulars: speichern/verwerfen
+fn knopfleiste(ui: &mut egui::Ui, geaendert: bool) -> (bool, bool) {
+    let mut speichern = false;
+    let mut verwerfen = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(geaendert, egui::Button::new(RichText::new("Speichern und übernehmen").strong())).clicked() {
+            speichern = true;
+        }
+        if ui.add_enabled(geaendert, egui::Button::new("Verwerfen")).clicked() {
+            verwerfen = true;
+        }
+        if geaendert {
+            ui.label(RichText::new("ungespeicherte Änderungen").color(GELB).small());
+        }
+    });
+    (speichern, verwerfen)
+}

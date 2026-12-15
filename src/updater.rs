@@ -2,7 +2,7 @@
 //! Changelog, Download und Installation nach D:\ai\llamacpp.
 
 use crate::konfig::LLAMA_ORDNER;
-use crate::system;
+use crate::{konfig, netz, system};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,20 +26,6 @@ pub struct Eintrag {
     pub text: String,
 }
 
-fn agent(sekunden: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(sekunden)))
-        .user_agent("llama-control")
-        // ureq nimmt sonst Rustls; eingebaut ist nur Windows-TLS (native-tls)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .build(),
-        )
-        .build()
-        .into()
-}
-
 /// Fuer `LlamaControl.exe --update-pruefen`: Pruefung ohne Fenster
 pub fn pruefen_text() -> String {
     let lokal = lokaler_build();
@@ -49,7 +35,9 @@ pub fn pruefen_text() -> String {
             t += &format!("neueste: b{} vom {} ({})\n", n.build, n.datum, n.zip_name);
             if let Some(b) = lokal.filter(|b| *b < n.build) {
                 match changelog(b, n.build) {
-                    Ok(e) => t += &format!("Änderungen: {} Commits, neueste: {}\n", e.len(), e.first().map(|x| x.text.as_str()).unwrap_or("")),
+                    Ok(e) => {
+                        t += &format!("Änderungen: {} Commits, neueste: {}\n", e.len(), e.first().map(|x| x.text.as_str()).unwrap_or(""))
+                    }
                     Err(e) => t += &format!("Changelog-Fehler: {e}\n"),
                 }
             }
@@ -62,24 +50,17 @@ pub fn pruefen_text() -> String {
 
 fn api(pfad: &str) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{REPO}/{pfad}");
-    let mut r = agent(30)
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| e.to_string())?;
+    let mut r =
+        netz::agent(Duration::from_secs(30)).get(&url).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     r.body_mut().read_json::<serde_json::Value>().map_err(|e| e.to_string())
 }
 
 /// Build der installierten llama-server.exe (llama-server --version)
 pub fn lokaler_build() -> Option<u32> {
     let server = system::llama_server_finden()?;
-    let aus = system::befehl(&server.to_string_lossy()).arg("--version").output().ok()?;
+    let aus = system::befehl(&server).arg("--version").output().ok()?;
     let text = format!("{}{}", String::from_utf8_lossy(&aus.stdout), String::from_utf8_lossy(&aus.stderr));
-    regex::Regex::new(r"build\s+(\d+)")
-        .ok()?
-        .captures(&text)
-        .and_then(|c| c[1].parse().ok())
-        .or_else(lokaler_build_aus_zip)
+    regex::Regex::new(r"build\s+(\d+)").ok()?.captures(&text).and_then(|c| c[1].parse().ok()).or_else(lokaler_build_aus_zip)
 }
 
 fn lokaler_build_aus_zip() -> Option<u32> {
@@ -120,14 +101,7 @@ pub fn changelog(von: u32, bis: u32) -> Result<Vec<Eintrag>, String> {
     let mut v = Vec::new();
     for c in d.get("commits").and_then(|c| c.as_array()).into_iter().flatten() {
         let info = c.get("commit");
-        let text = info
-            .and_then(|i| i.get("message"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string();
+        let text = info.and_then(|i| i.get("message")).and_then(|m| m.as_str()).unwrap_or("").lines().next().unwrap_or("").to_string();
         let autor = info.and_then(|i| i.get("author"));
         v.push(Eintrag {
             datum: autor.and_then(|a| a.get("date")).and_then(|d| d.as_str()).unwrap_or("").chars().take(10).collect(),
@@ -145,13 +119,8 @@ pub fn herunterladen(url: &str, ziel: &Path, fortschritt: impl Fn(u64, u64)) -> 
         std::fs::create_dir_all(o).map_err(|e| e.to_string())?;
     }
     let teil = ziel.with_extension("teil");
-    let mut r = agent(1800).get(url).call().map_err(|e| e.to_string())?;
-    let gesamt = r
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let mut r = netz::agent(Duration::from_secs(1800)).get(url).call().map_err(|e| e.to_string())?;
+    let gesamt = r.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut leser = r.body_mut().with_config().limit(4 * 1024 * 1024 * 1024).reader();
     let mut datei = std::fs::File::create(&teil).map_err(|e| e.to_string())?;
     let mut puffer = vec![0u8; 256 * 1024];
@@ -183,5 +152,5 @@ pub fn installieren(zip: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn update_ordner() -> PathBuf {
-    crate::konfig::daten_ordner().join("updates")
+    konfig::daten_ordner().join("updates")
 }

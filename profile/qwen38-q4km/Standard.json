@@ -1,6 +1,6 @@
 {
   "name": "Standard",
-  "kontext": "32768",
+  "kontext": 32768,
   "kv": "q8_0",
   "denken": true,
   "ohne_bild": false,

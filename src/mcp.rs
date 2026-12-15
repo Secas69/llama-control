@@ -4,7 +4,7 @@
 //! damit nie ein Fenster den Fokus nimmt.
 
 use crate::konfig::{self, Modell, Profil};
-use crate::{kern, plan, system};
+use crate::{kern, netz, plan, system};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
@@ -62,19 +62,12 @@ struct Verbindung {
 impl Verbindung {
     fn neu() -> Verbindung {
         let port = konfig::modelle_laden().api_port;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = netz::agent_lokal(Duration::from_secs(120));
         Verbindung { port, agent }
     }
 
     fn erreichbar(&self) -> bool {
-        let a: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_millis(800)))
-            .build()
-            .into();
+        let a = netz::agent_lokal(Duration::from_millis(800));
         a.get(&format!("http://127.0.0.1:{}/health", self.port)).call().is_ok()
     }
 
@@ -101,21 +94,13 @@ impl Verbindung {
 
     fn get(&self, pfad: &str) -> Result<Value, String> {
         self.sicherstellen()?;
-        let mut r = self
-            .agent
-            .get(&format!("http://127.0.0.1:{}{pfad}", self.port))
-            .call()
-            .map_err(|e| e.to_string())?;
+        let mut r = self.agent.get(&format!("http://127.0.0.1:{}{pfad}", self.port)).call().map_err(|e| e.to_string())?;
         r.body_mut().read_json::<Value>().map_err(|e| e.to_string())
     }
 
     fn post(&self, pfad: &str, koerper: Value) -> Result<Value, String> {
         self.sicherstellen()?;
-        let mut r = self
-            .agent
-            .post(&format!("http://127.0.0.1:{}{pfad}", self.port))
-            .send_json(&koerper)
-            .map_err(|e| e.to_string())?;
+        let mut r = self.agent.post(&format!("http://127.0.0.1:{}{pfad}", self.port)).send_json(&koerper).map_err(|e| e.to_string())?;
         r.body_mut().read_json::<Value>().map_err(|e| e.to_string())
     }
 
@@ -139,22 +124,14 @@ impl Verbindung {
 }
 
 fn modell_finden(id: &str) -> Result<Modell, String> {
-    konfig::modelle_laden()
-        .modelle
-        .into_iter()
-        .find(|m| m.id == id)
-        .ok_or_else(|| format!("Unbekanntes Modell: {id}"))
+    konfig::modelle_laden().modelle.into_iter().find(|m| m.id == id).ok_or_else(|| format!("Unbekanntes Modell: {id}"))
 }
 
 fn profil_fuer(m: &Modell, name: Option<&str>) -> Profil {
-    let name = name.map(str::to_string).unwrap_or_else(|| {
-        konfig::einstellungen_laden()
-            .profil_je_modell
-            .get(&m.id)
-            .cloned()
-            .unwrap_or_else(|| "Standard".into())
-    });
-    konfig::profil_laden(m, &name)
+    match name {
+        Some(n) => konfig::profil_laden(m, n),
+        None => konfig::profil_zuletzt(m),
+    }
 }
 
 fn einmischen(basis: &mut Value, aenderung: &Value) {
@@ -196,19 +173,10 @@ fn analyse_json(m: &Modell) -> Result<Value, String> {
 
 fn plan_json(m: &Modell, p: &Profil) -> Result<Value, String> {
     let (a, e) = kern::analyse_holen(m)?;
-    let gpu = system::gpu();
-    let (ram_gesamt, ram_frei) = system::ram_mib();
-    let u = plan::Umgebung {
-        gpu_frei: gpu.as_ref().map(|g| g.frei).unwrap_or(0.0),
-        gpu_gesamt: gpu.as_ref().map(|g| g.gesamt).unwrap_or(0.0),
-        ram_frei,
-        ram_gesamt,
-    };
     let messungen = plan::messungen_laden();
-    let pl = plan::planen(m, &a, p, &e, messungen.get(&m.id), &u);
-    let teile = |t: &[(plan::Teil, f64)]| -> Vec<Value> {
-        t.iter().map(|(x, mib)| json!({"teil": x.name(), "gib": mib / 1024.0})).collect()
-    };
+    let pl = plan::planen(m, &a, p, &e, messungen.get(&m.id), &plan::Umgebung::jetzt());
+    let teile =
+        |t: &[(plan::Teil, f64)]| -> Vec<Value> { t.iter().map(|(x, mib)| json!({"teil": x.name(), "gib": mib / 1024.0})).collect() };
     let server = system::llama_server_finden().unwrap_or_default();
     Ok(json!({
         "modell": m.id, "profil": p.name, "modus": pl.modus,
@@ -262,11 +230,11 @@ fn aufrufen(v: &Verbindung, name: &str, arg: &Value) -> Result<Value, String> {
         "profil_speichern" => {
             let m = modell_finden(s("modell").ok_or("modell fehlt")?)?;
             let name = s("profil").ok_or("profil fehlt")?;
-            if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+            if !konfig::profilname_gueltig(name) {
                 return Err("Ungültiger Profilname.".into());
             }
             let basis_name = s("basis").map(str::to_string).unwrap_or_else(|| {
-                if konfig::profile_liste(&m).iter().any(|n| n == name) { name.to_string() } else { "Standard".into() }
+                if konfig::profile_liste(&m).iter().any(|n| n == name) { name.to_string() } else { konfig::STANDARD.into() }
             });
             let mut p = mit_aenderungen(&konfig::profil_laden(&m, &basis_name), arg.get("werte"))?;
             p.name = name.to_string();
@@ -312,15 +280,9 @@ fn aufrufen(v: &Verbindung, name: &str, arg: &Value) -> Result<Value, String> {
                 "max_tokens": arg.get("max_tokens").and_then(|x| x.as_u64()).unwrap_or(300),
                 "reasoning_effort": s("denken").unwrap_or("low"),
             });
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(600)))
-                .http_status_as_error(false)
-                .build()
-                .into();
-            let mut r = agent
-                .post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
-                .send_json(&koerper)
-                .map_err(|e| e.to_string())?;
+            let agent = netz::agent_lokal(Duration::from_secs(600));
+            let mut r =
+                agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions")).send_json(&koerper).map_err(|e| e.to_string())?;
             let a: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
             let msg = &a["choices"][0]["message"];
             Ok(json!({

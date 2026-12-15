@@ -72,6 +72,9 @@ jobs:
           "tag=v$version" >> $env:GITHUB_OUTPUT
           "release=$release" >> $env:GITHUB_OUTPUT
 
+      - name: Tests
+        run: cargo test --locked
+
       - name: Bauen
         run: cargo build --release --locked
 

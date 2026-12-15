@@ -8,9 +8,7 @@ use crate::{konfig, system};
 use std::sync::mpsc::Sender;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage, WM_TIMER,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage, WM_TIMER};
 
 pub const AKZENT: [u8; 4] = [217, 119, 87, 255];
 const GRUEN: [u8; 4] = [46, 125, 50, 255];
@@ -98,10 +96,8 @@ fn lauf(
     let stopp = MenuItem::new("Stopp", false, None);
     let neustart = MenuItem::new("Neustart", false, None);
     let wechsel = Submenu::new("Modell wechseln", true);
-    let modell_punkte: Vec<(String, CheckMenuItem)> = modelle
-        .iter()
-        .map(|m| (m.id.clone(), CheckMenuItem::new(m.anzeige(), true, false, None)))
-        .collect();
+    let modell_punkte: Vec<(String, CheckMenuItem)> =
+        modelle.iter().map(|m| (m.id.clone(), CheckMenuItem::new(m.anzeige(), true, false, None))).collect();
     for (_, p) in &modell_punkte {
         let _ = wechsel.append(p);
     }
@@ -144,11 +140,11 @@ fn lauf(
     let weck: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::from(weckruf);
     let weck2 = weck.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        let oeffnen = match e {
-            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => true,
-            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => true,
-            _ => false,
-        };
+        let oeffnen = matches!(
+            e,
+            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
+                | TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+        );
         if oeffnen {
             let _ = ui_klick.send(UiWunsch::Fenster);
             weck2();

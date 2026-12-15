@@ -1,9 +1,12 @@
 //! Modelle (modelle.json), Profile (profile\<id>\<Name>.json) und Einstellungen.
-//! Das Format stammt aus der früheren Python-Fassung; neue Felder haben Standardwerte.
+//! Alle JSON-Dateien laufen ueber `json_laden`/`json_speichern`.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Name des Programms (Fenstertitel, Infobereich, Autostart)
 pub const NAME: &str = "Llama Control";
@@ -28,6 +31,78 @@ pub fn daten_ordner() -> PathBuf {
     ordner
 }
 
+/// Datei im Datenordner
+pub fn daten_pfad(name: &str) -> PathBuf {
+    daten_ordner().join(name)
+}
+
+/// Protokolldatei im Ordner logs
+pub fn log_pfad(name: &str) -> PathBuf {
+    daten_ordner().join("logs").join(name)
+}
+
+// ---------------------------------------------------------------- JSON-Dateien
+
+/// Dateien, die es gibt, die sich aber nicht lesen lassen: Pfad -> Fehler (das Fenster zeigt sie an)
+static UNLESBAR: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// nur ein Schreibvorgang zur selben Zeit
+static SCHREIBEN: Mutex<()> = Mutex::new(());
+
+/// Meldungen zu unlesbaren Dateien
+pub fn unlesbare() -> Vec<String> {
+    UNLESBAR.lock().unwrap().iter().map(|(p, e)| format!("{} ist nicht lesbar: {e}", p.display())).collect()
+}
+
+/// `None`, wenn die Datei fehlt oder unlesbar ist; Letzteres wird gemerkt und gemeldet
+pub fn json_laden<T: DeserializeOwned>(pfad: &Path) -> Option<T> {
+    let ergebnis = std::fs::read_to_string(pfad).ok().map(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
+    let mut unlesbar = UNLESBAR.lock().unwrap();
+    match ergebnis {
+        Some(Err(e)) => {
+            unlesbar.insert(pfad.to_path_buf(), e);
+            None
+        }
+        sonst => {
+            unlesbar.remove(pfad);
+            sonst.and_then(Result::ok)
+        }
+    }
+}
+
+/// Schreibt erst in eine Nebendatei und benennt sie um: ein Absturz hinterlaesst nie eine halbe Datei.
+/// Eine unlesbare Vorgaengerdatei bleibt als `.defekt` liegen.
+pub fn json_speichern<T: Serialize>(pfad: &Path, wert: &T) -> Result<(), String> {
+    text_speichern(pfad, &serde_json::to_string_pretty(wert).map_err(|e| e.to_string())?)
+}
+
+pub fn text_speichern(pfad: &Path, text: &str) -> Result<(), String> {
+    let _sperre = SCHREIBEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(o) = pfad.parent() {
+        std::fs::create_dir_all(o).map_err(|e| e.to_string())?;
+    }
+    let mit_endung = |endung: String| {
+        let mut p = pfad.as_os_str().to_owned();
+        p.push(endung);
+        PathBuf::from(p)
+    };
+    if UNLESBAR.lock().unwrap().remove(pfad).is_some() {
+        let _ = std::fs::copy(pfad, mit_endung(".defekt".into()));
+    }
+    let neben = mit_endung(format!(".{}.neu", std::process::id()));
+    let schreiben = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&neben)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&neben, pfad)
+    };
+    schreiben().map_err(|e| {
+        let _ = std::fs::remove_file(&neben);
+        e.to_string()
+    })
+}
+
+// ---------------------------------------------------------------- Modelle
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Modell {
     pub id: String,
@@ -44,18 +119,23 @@ pub struct Modell {
     /// gemessener oder bekannter KV-Bedarf (KiB je Token bei q8_0); sonst aus dem GGUF geschaetzt
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kv_kib_je_token: Option<f64>,
-    /// Altlasten der früheren Python-Fassung, werden mitgeschleppt
+    /// weitere Engram-Dateien ausserhalb des Modellordners (z. B. die eines verwandten Modells)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engram_dateien: Vec<String>,
+    /// Name in LiteLLM/OpenCode; leer = lokal/<Anzeigename>
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skript: Option<String>,
+    pub litellm_name: Option<String>,
+    /// false = nicht in LiteLLM/OpenCode anbieten
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engram_q8: Option<String>,
+    pub litellm: Option<bool>,
+    /// Fähigkeiten fuer LiteLLM/OpenCode; leer = aus dem Chat-Template der GGUF
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engram_std: Option<String>,
+    pub werkzeuge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denken: Option<bool>,
     /// Sampling-Empfehlung des Herstellers (mit Denken); Startwert neuer Profile
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling: Option<Empfehlung>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub profile: Vec<serde_json::Value>,
 }
 
 /// Sampling-Empfehlung eines Modells (in modelle.json unter "sampling")
@@ -113,18 +193,14 @@ fn std_api_port() -> u16 {
 }
 
 pub fn modelle_laden() -> ModellDatei {
-    let pfad = daten_ordner().join("modelle.json");
-    std::fs::read_to_string(&pfad)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(ModellDatei { api_port: 8099, modelle: Vec::new() })
+    json_laden(&daten_pfad("modelle.json")).unwrap_or(ModellDatei { api_port: std_api_port(), modelle: Vec::new() })
 }
 
 pub fn modelle_speichern(d: &ModellDatei) -> Result<(), String> {
-    let pfad = daten_ordner().join("modelle.json");
-    let text = serde_json::to_string_pretty(d).map_err(|e| e.to_string())?;
-    std::fs::write(&pfad, text).map_err(|e| e.to_string())
+    json_speichern(&daten_pfad("modelle.json"), d)
 }
+
+// ---------------------------------------------------------------- Profile
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -219,7 +295,7 @@ pub struct Profil {
 impl Default for Profil {
     fn default() -> Self {
         Profil {
-            name: "Standard".into(),
+            name: STANDARD.into(),
             kontext: 32768,
             kv: "q8_0".into(),
             denken: true,
@@ -252,8 +328,20 @@ impl Profil {
     }
 }
 
-pub fn profil_ordner(modell_id: &str) -> PathBuf {
+/// Profil, mit dem jedes Modell anfaengt
+pub const STANDARD: &str = "Standard";
+
+fn profil_ordner(modell_id: &str) -> PathBuf {
     daten_ordner().join("profile").join(modell_id)
+}
+
+fn profil_pfad(modell_id: &str, name: &str) -> PathBuf {
+    profil_ordner(modell_id).join(format!("{name}.json"))
+}
+
+/// Taugt der Name als Dateiname?
+pub fn profilname_gueltig(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
 }
 
 pub fn profile_liste(modell: &Modell) -> Vec<String> {
@@ -271,34 +359,34 @@ pub fn profile_liste(modell: &Modell) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    namen.sort_by_key(|n| (n != "Standard", n.to_lowercase()));
+    namen.sort_by_key(|n| (n != STANDARD, n.to_lowercase()));
     if namen.is_empty() {
-        namen.push("Standard".into());
+        namen.push(STANDARD.into());
     }
     namen
 }
 
 pub fn profil_laden(modell: &Modell, name: &str) -> Profil {
-    let pfad = profil_ordner(&modell.id).join(format!("{name}.json"));
-    let mut p = std::fs::read_to_string(&pfad)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Profil>(&t).ok())
-        .unwrap_or_else(|| Profil::fuer(modell));
+    let mut p = json_laden(&profil_pfad(&modell.id, name)).unwrap_or_else(|| Profil::fuer(modell));
     p.name = name.to_string();
     p
 }
 
+/// Das zuletzt benutzte Profil des Modells
+pub fn profil_zuletzt(modell: &Modell) -> Profil {
+    let name = einstellungen_laden().profil_je_modell.get(&modell.id).cloned();
+    profil_laden(modell, name.as_deref().unwrap_or(STANDARD))
+}
+
 pub fn profil_speichern(modell: &Modell, profil: &Profil) -> Result<(), String> {
-    let ordner = profil_ordner(&modell.id);
-    std::fs::create_dir_all(&ordner).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(profil).map_err(|e| e.to_string())?;
-    std::fs::write(ordner.join(format!("{}.json", profil.name)), text).map_err(|e| e.to_string())
+    json_speichern(&profil_pfad(&modell.id, &profil.name), profil)
 }
 
 pub fn profil_loeschen(modell: &Modell, name: &str) -> Result<(), String> {
-    std::fs::remove_file(profil_ordner(&modell.id).join(format!("{name}.json")))
-        .map_err(|e| e.to_string())
+    std::fs::remove_file(profil_pfad(&modell.id, name)).map_err(|e| e.to_string())
 }
+
+// ---------------------------------------------------------------- Einstellungen
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -307,7 +395,13 @@ pub struct Einstellungen {
     pub modell: Option<String>,
     /// zuletzt benutztes Profil je Modell (auch fuer API-Starts)
     pub profil_je_modell: BTreeMap<String, String>,
-    pub hinweis_gezeigt: bool,
+    /// OpenAI-kompatibler Eingang fuer LiteLLM (Chat mit Modellwechsel, Bilder ueber ComfyUI)
+    pub weiche_port: u16,
+    /// Chat-Anfrage fuer ein anderes Modell: dieses automatisch laden
+    pub auto_wechsel: bool,
+    /// LiteLLM mit der Steuerung starten
+    pub litellm: bool,
+    pub litellm_port: u16,
 }
 
 impl Default for Einstellungen {
@@ -316,23 +410,30 @@ impl Default for Einstellungen {
             dunkel: true,
             modell: None,
             profil_je_modell: BTreeMap::new(),
-            hinweis_gezeigt: false,
+            weiche_port: 8098,
+            auto_wechsel: true,
+            litellm: true,
+            litellm_port: 4000,
         }
     }
 }
 
 pub fn einstellungen_laden() -> Einstellungen {
-    std::fs::read_to_string(daten_ordner().join("einstellungen.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    json_laden(&daten_pfad("einstellungen.json")).unwrap_or_default()
 }
 
-pub fn einstellungen_speichern(e: &Einstellungen) {
-    if let Ok(t) = serde_json::to_string_pretty(e) {
-        let _ = std::fs::write(daten_ordner().join("einstellungen.json"), t);
-    }
+/// Aendert einzelne Einstellungen in der frisch gelesenen Datei und gibt den neuen Stand zurueck.
+/// Fenster, Kern und API schreiben alle hierher; so ueberschreibt keiner die Werte der anderen.
+pub fn einstellungen_aendern(aendern: impl FnOnce(&mut Einstellungen)) -> Einstellungen {
+    static AENDERN: Mutex<()> = Mutex::new(());
+    let _sperre = AENDERN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut e = einstellungen_laden();
+    aendern(&mut e);
+    let _ = json_speichern(&daten_pfad("einstellungen.json"), &e);
+    e
 }
+
+// ---------------------------------------------------------------- Bibliothek
 
 /// GGUF-Dateien unter der Modellwurzel, die noch nicht in der Liste stehen
 pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
@@ -352,7 +453,7 @@ pub fn bibliothek_durchsuchen(bekannt: &[Modell]) -> Vec<PathBuf> {
             if !name.ends_with(".gguf") || name.starts_with("mmproj") || teil.is_match(&name) {
                 continue;
             }
-            if name.contains("engram") || name.contains("embed") && name.contains("bge") {
+            if name.contains("engram") || (name.contains("embed") && name.contains("bge")) {
                 continue;
             }
             let pfad = p.to_string_lossy().to_lowercase();
@@ -371,18 +472,48 @@ pub fn modell_aus_datei(pfad: &Path) -> Modell {
     let ohne_teil = regex::Regex::new(r"-00001-of-\d{5}$").unwrap().replace(&stamm, "").into_owned();
     let id = ohne_teil.to_lowercase().replace([' ', '.'], "-");
     let mmproj = pfad.parent().and_then(|o| {
-        std::fs::read_dir(o).ok()?.flatten().map(|e| e.path()).find(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_lowercase().starts_with("mmproj"))
-                .unwrap_or(false)
-        })
+        std::fs::read_dir(o)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase().starts_with("mmproj")).unwrap_or(false))
     });
     Modell {
         id,
         name: ohne_teil,
         datei: pfad.to_string_lossy().into_owned(),
         mmproj: mmproj.map(|p| p.to_string_lossy().into_owned()),
-        kontext: 32768,
+        kontext: std_kontext(),
         ..Modell::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_schreiben_lesen_und_defekte_aufheben() {
+        let ordner = std::env::temp_dir().join(format!("llama_control_test_{}", std::process::id()));
+        let pfad = ordner.join("werte.json");
+        assert_eq!(json_laden::<Vec<u32>>(&pfad), None);
+        json_speichern(&pfad, &vec![1u32, 2]).unwrap();
+        assert_eq!(json_laden::<Vec<u32>>(&pfad), Some(vec![1, 2]));
+
+        std::fs::write(&pfad, "\0\0\0").unwrap();
+        assert_eq!(json_laden::<Vec<u32>>(&pfad), None);
+        assert!(unlesbare().iter().any(|m| m.contains("werte.json")));
+        json_speichern(&pfad, &vec![3u32]).unwrap();
+        assert_eq!(json_laden::<Vec<u32>>(&pfad), Some(vec![3]));
+        assert!(ordner.join("werte.json.defekt").exists());
+        assert_eq!(std::fs::read_dir(&ordner).unwrap().count(), 2, "Nebendatei blieb liegen");
+        std::fs::remove_dir_all(&ordner).unwrap();
+    }
+
+    #[test]
+    fn profilnamen() {
+        assert!(profilname_gueltig("Standard 2"));
+        assert!(!profilname_gueltig(" "));
+        assert!(!profilname_gueltig(r"..\fremd"));
     }
 }

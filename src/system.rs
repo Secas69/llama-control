@@ -5,19 +5,54 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, SYSTEMTIME};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-pub const OHNE_FENSTER: u32 = 0x0800_0000;
+/// Kein Konsolenfenster fuer diesen Unterprozess
+pub fn ohne_fenster(c: &mut Command) -> &mut Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    c.creation_flags(CREATE_NO_WINDOW)
+}
 
-pub fn befehl(programm: &str) -> Command {
+pub fn befehl(programm: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new(programm);
-    c.creation_flags(OHNE_FENSTER);
+    ohne_fenster(&mut c);
     c
+}
+
+/// Datei im Editor zeigen
+pub fn im_editor(pfad: &Path) {
+    let _ = Command::new("notepad.exe").arg(pfad).spawn();
+}
+
+fn ortszeit() -> SYSTEMTIME {
+    unsafe {
+        let mut t: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    }
+}
+
+/// HH:MM:SS
+pub fn uhrzeit() -> String {
+    let t = ortszeit();
+    format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+}
+
+/// TT.MM.JJJJ HH:MM
+pub fn datum_uhrzeit() -> String {
+    let t = ortszeit();
+    format!("{:02}.{:02}.{} {:02}:{:02}", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute)
+}
+
+/// JJJJ-MM-TT
+pub fn heute() -> String {
+    let t = ortszeit();
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
 /// (gesamt, frei) Arbeitsspeicher in MiB
@@ -69,7 +104,6 @@ pub struct Gpu {
     pub gesamt: f64,
     pub belegt: f64,
     pub frei: f64,
-    pub name: String,
 }
 
 static NVML: OnceLock<Option<nvml_wrapper::Nvml>> = OnceLock::new();
@@ -77,30 +111,17 @@ static NVML: OnceLock<Option<nvml_wrapper::Nvml>> = OnceLock::new();
 /// Speicher der ersten GPU in MiB (NVML, sonst nvidia-smi)
 pub fn gpu() -> Option<Gpu> {
     let nvml = NVML.get_or_init(|| nvml_wrapper::Nvml::init().ok());
-    if let Some(n) = nvml {
-        if let Ok(d) = n.device_by_index(0) {
-            if let Ok(m) = d.memory_info() {
-                return Some(Gpu {
-                    gesamt: m.total as f64 / 1048576.0,
-                    belegt: m.used as f64 / 1048576.0,
-                    frei: m.free as f64 / 1048576.0,
-                    name: d.name().unwrap_or_default(),
-                });
-            }
-        }
+    if let Some(n) = nvml
+        && let Ok(d) = n.device_by_index(0)
+        && let Ok(m) = d.memory_info()
+    {
+        return Some(Gpu { gesamt: m.total as f64 / 1048576.0, belegt: m.used as f64 / 1048576.0, frei: m.free as f64 / 1048576.0 });
     }
-    let aus = befehl("nvidia-smi")
-        .args(["--query-gpu=memory.total,memory.used,memory.free,name", "--format=csv,noheader,nounits"])
-        .output()
-        .ok()?;
+    let aus =
+        befehl("nvidia-smi").args(["--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"]).output().ok()?;
     let text = String::from_utf8_lossy(&aus.stdout);
     let teile: Vec<&str> = text.lines().next()?.split(',').map(str::trim).collect();
-    Some(Gpu {
-        gesamt: teile.first()?.parse().ok()?,
-        belegt: teile.get(1)?.parse().ok()?,
-        frei: teile.get(2)?.parse().ok()?,
-        name: teile.get(3).unwrap_or(&"").to_string(),
-    })
+    Some(Gpu { gesamt: teile.first()?.parse().ok()?, belegt: teile.get(1)?.parse().ok()?, frei: teile.get(2)?.parse().ok()? })
 }
 
 /// PID, die auf dem TCP-Port lauscht
@@ -176,8 +197,9 @@ pub fn autostart_umschalten() -> Result<bool, String> {
     if lnk.exists() { Ok(true) } else { Err("Verknüpfung konnte nicht angelegt werden.".into()) }
 }
 
+/// MiB als GB-Text mit Komma
 pub fn gb(mib: f64) -> String {
-    let mib = mib + 0.0;
+    let mib = mib + 0.0; // macht aus -0.0 eine 0.0, sonst steht „-0,0“ da
     format!("{:.1}", mib / 1024.0).replace('.', ",")
 }
 
@@ -211,4 +233,91 @@ pub fn fenster_zeigen(zeigen: bool) -> bool {
 /// Text als nullterminierte UTF-16-Zeichenkette fuer Win32-Aufrufe
 pub fn breit(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Die letzten `zeilen` Zeilen einer Textdatei (liest hoechstens die letzten 512 KB)
+pub fn datei_ende(pfad: &Path, zeilen: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(pfad) else { return String::new() };
+    let laenge = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let ab = laenge.saturating_sub(512 * 1024);
+    let _ = f.seek(SeekFrom::Start(ab));
+    let mut puffer = Vec::new();
+    let _ = f.read_to_end(&mut puffer);
+    let text = String::from_utf8_lossy(&puffer);
+    let alle: Vec<&str> = text.lines().collect();
+    alle[alle.len().saturating_sub(zeilen)..].join("\n")
+}
+
+/// Namen aller Windows-Benutzervariablen, die nach einem API-Schluessel aussehen
+pub fn schluessel_variablen() -> Vec<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW};
+    let mut namen = Vec::new();
+    let mut h = std::ptr::null_mut();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, breit("Environment").as_ptr(), 0, KEY_READ, &mut h) != 0 {
+            return namen;
+        }
+        for i in 0.. {
+            let mut puffer = [0u16; 512];
+            let mut laenge = puffer.len() as u32;
+            let nichts = std::ptr::null_mut();
+            if RegEnumValueW(
+                h,
+                i,
+                puffer.as_mut_ptr(),
+                &mut laenge,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                nichts,
+            ) != 0
+            {
+                break;
+            }
+            let name = String::from_utf16_lossy(&puffer[..laenge as usize]);
+            if name.to_uppercase().ends_with("_KEY") {
+                namen.push(name);
+            }
+        }
+        RegCloseKey(h);
+    }
+    namen.sort();
+    namen
+}
+
+/// Aktueller Wert einer Windows-Benutzervariable (HKCU\\Environment), unabhaengig vom Startzeitpunkt
+/// (leere Werte zaehlen als nicht gesetzt)
+pub fn benutzer_variable(name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+    let schluessel = breit("Environment");
+    let wert = breit(name);
+    let mut puffer = vec![0u16; 4096];
+    let mut groesse = (puffer.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            schluessel.as_ptr(),
+            wert.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            std::ptr::null_mut(),
+            puffer.as_mut_ptr() as *mut _,
+            &mut groesse,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    let n = (groesse as usize / 2).saturating_sub(1).min(puffer.len());
+    let wert = String::from_utf16_lossy(&puffer[..n]).trim().to_string();
+    (!wert.is_empty()).then_some(wert)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn gb_ohne_negative_null() {
+        assert_eq!(super::gb(-0.0), "0,0");
+        assert_eq!(super::gb(1536.0), "1,5");
+    }
 }

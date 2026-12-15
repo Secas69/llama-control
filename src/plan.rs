@@ -1,8 +1,9 @@
 //! Modellanalyse (aus dem GGUF-Kopf), Engram-Fassungen, Speicherplan und Startbefehl.
-//! Ersetzt die feste Logik aus qwen4.ps1 und gilt fuer jedes Modell.
+//! Gilt fuer jedes Modell; die Werte kommen aus GGUF-Kopf, Messung und Profil.
 
 use crate::gguf::{self, Gguf};
-use crate::konfig::{Modell, Profil, daten_ordner};
+use crate::konfig::{self, Modell, Profil};
+use crate::system;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,9 @@ pub struct Analyse {
     pub kontext_max: u32,
     pub mmproj_mib: f64,
     pub haupt_typ: String,
+    /// laut Chat-Template: kennt Werkzeugaufrufe / Denken (Reasoning)
+    pub werkzeuge: bool,
+    pub denken: bool,
 }
 
 impl Analyse {
@@ -43,11 +47,7 @@ impl Analyse {
 
 pub fn analysieren(modell: &Modell) -> Result<Analyse, String> {
     let g = Gguf::lesen(Path::new(&modell.datei))?;
-    let mut a = Analyse {
-        architektur: g.architektur(),
-        dateien: g.dateien.clone(),
-        ..Analyse::default()
-    };
+    let mut a = Analyse { architektur: g.architektur(), dateien: g.dateien.clone(), ..Analyse::default() };
     let mut typ_zaehler: BTreeMap<u32, f64> = BTreeMap::new();
     let mut attn = std::collections::BTreeSet::new();
     for t in &g.tensoren {
@@ -64,10 +64,10 @@ pub fn analysieren(modell: &Modell) -> Result<Analyse, String> {
                 *typ_zaehler.entry(t.typ).or_default() += mib;
             }
         }
-        if t.name.ends_with(".attn_k.weight") {
-            if let Some(n) = t.name.split('.').nth(1).and_then(|s| s.parse::<u32>().ok()) {
-                attn.insert(n);
-            }
+        if t.name.ends_with(".attn_k.weight")
+            && let Some(n) = t.name.split('.').nth(1).and_then(|s| s.parse::<u32>().ok())
+        {
+            attn.insert(n);
         }
     }
     if let Some((typ, _)) = typ_zaehler.iter().max_by(|a, b| a.1.total_cmp(b.1)) {
@@ -76,6 +76,10 @@ pub fn analysieren(modell: &Modell) -> Result<Analyse, String> {
     a.schichten = g.arch_zahl("block_count").unwrap_or(0.0) as u32;
     a.hat_mtp = g.arch_zahl("nextn_predict_layers").unwrap_or(0.0) > 0.0;
     a.kontext_max = g.arch_zahl("context_length").unwrap_or(0.0) as u32;
+    if let Some(vorlage) = g.meta.get("tokenizer.chat_template").and_then(|w| w.text()) {
+        a.werkzeuge = vorlage.contains("tools") || vorlage.contains("tool_call");
+        a.denken = ["<think>", "reasoning_content", "enable_thinking", "<|channel|>"].iter().any(|s| vorlage.contains(s));
+    }
     if attn.is_empty() {
         attn = (0..a.schichten).collect();
     }
@@ -181,24 +185,18 @@ pub fn swa_mib(a: &Analyse, kontext: u32, ubatch: i32) -> f64 {
 }
 
 pub fn messungen_laden() -> BTreeMap<String, Messung> {
-    std::fs::read_to_string(daten_ordner().join("messwerte.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    konfig::json_laden(&konfig::daten_pfad("messwerte.json")).unwrap_or_default()
 }
 
 pub fn messung_speichern(modell_id: &str, m: Messung) {
     let mut alle = messungen_laden();
     alle.insert(modell_id.to_string(), m);
-    if let Ok(t) = serde_json::to_string_pretty(&alle) {
-        let _ = std::fs::write(daten_ordner().join("messwerte.json"), t);
-    }
+    let _ = konfig::json_speichern(&konfig::daten_pfad("messwerte.json"), &alle);
 }
 
 /// Puffergroessen aus dem Startprotokoll (MiB je Art, nur GPU)
 pub fn protokoll_auswerten(text: &str) -> Option<(f64, f64, f64)> {
-    let re = regex::Regex::new(r"(?i)(CUDA\d+)[^\n]*?\b(model|KV|compute|RS)\b[^\n]*?buffer size\s*=\s*([\d.]+)\s*MiB")
-        .ok()?;
+    let re = regex::Regex::new(r"(?i)(CUDA\d+)[^\n]*?\b(model|KV|compute|RS)\b[^\n]*?buffer size\s*=\s*([\d.]+)\s*MiB").ok()?;
     let (mut modell, mut kv, mut rechen) = (0.0, 0.0, 0.0);
     let mut treffer = false;
     for c in re.captures_iter(text) {
@@ -228,11 +226,7 @@ impl EngramFassung {
     pub fn titel(&self) -> String {
         match &self.pfad {
             None => format!("{} (im Modell)", self.typ),
-            Some(p) => format!(
-                "{} · {}",
-                self.typ,
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            ),
+            Some(p) => format!("{} · {}", self.typ, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
         }
     }
 }
@@ -251,12 +245,7 @@ pub fn engram_kld(typ: &str) -> Option<f64> {
 pub fn engram_fassungen(modell: &Modell, a: &Analyse) -> Vec<EngramFassung> {
     let mut liste = Vec::new();
     if a.ple_mib > 0.0 {
-        liste.push(EngramFassung {
-            schluessel: "eingebaut".into(),
-            typ: a.ple_typ.clone(),
-            mib: a.ple_mib,
-            pfad: None,
-        });
+        liste.push(EngramFassung { schluessel: "eingebaut".into(), typ: a.ple_typ.clone(), mib: a.ple_mib, pfad: None });
     }
     let Some(ordner) = Path::new(&modell.datei).parent() else { return liste };
     let mut kandidaten = Vec::new();
@@ -270,7 +259,7 @@ pub fn engram_fassungen(modell: &Modell, a: &Analyse) -> Vec<EngramFassung> {
         }
     }
     // zusaetzlich in modelle.json genannte Engram-Dateien (z. B. aus einem anderen Modellordner)
-    for extra in modell.engram_q8.iter().chain(modell.engram_std.iter()) {
+    for extra in &modell.engram_dateien {
         let p = PathBuf::from(extra);
         if p.exists() && !kandidaten.contains(&p) {
             kandidaten.push(p);
@@ -280,16 +269,16 @@ pub fn engram_fassungen(modell: &Modell, a: &Analyse) -> Vec<EngramFassung> {
         if a.dateien.iter().any(|d| d == &p) {
             continue;
         }
-        if let Ok(g) = Gguf::einzeln(&p) {
-            if g.ist_nur_ple() {
-                let t = &g.tensoren[0];
-                liste.push(EngramFassung {
-                    schluessel: p.to_string_lossy().into_owned(),
-                    typ: gguf::typ_name(t.typ).to_string(),
-                    mib: t.bytes as f64 / MIB,
-                    pfad: Some(p),
-                });
-            }
+        if let Ok(g) = Gguf::einzeln(&p)
+            && g.ist_nur_ple()
+        {
+            let t = &g.tensoren[0];
+            liste.push(EngramFassung {
+                schluessel: p.to_string_lossy().into_owned(),
+                typ: gguf::typ_name(t.typ).to_string(),
+                mib: t.bytes as f64 / MIB,
+                pfad: Some(p),
+            });
         }
     }
     liste
@@ -308,8 +297,9 @@ pub fn engram_waehlen<'a>(liste: &'a [EngramFassung], wunsch: &str) -> Option<&'
 
 // ---------------------------------------------------------------- Plan
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Ampel {
+    #[default]
     Gruen,
     Gelb,
     Rot,
@@ -363,12 +353,6 @@ pub struct Plan {
     pub hinweise: Vec<String>,
 }
 
-impl Default for Ampel {
-    fn default() -> Self {
-        Ampel::Gruen
-    }
-}
-
 impl Plan {
     pub fn summe(teile: &[(Teil, f64)]) -> f64 {
         teile.iter().map(|t| t.1).sum()
@@ -402,21 +386,23 @@ pub struct Umgebung {
     pub ram_gesamt: f64,
 }
 
-pub fn planen(
-    modell: &Modell,
-    a: &Analyse,
-    p: &Profil,
-    engramme: &[EngramFassung],
-    messung: Option<&Messung>,
-    u: &Umgebung,
-) -> Plan {
-    let mut plan = Plan {
-        gpu_frei: u.gpu_frei,
-        gpu_gesamt: u.gpu_gesamt,
-        ram_frei: u.ram_frei,
-        ram_gesamt: u.ram_gesamt,
-        ..Plan::default()
-    };
+impl Umgebung {
+    /// Speicherlage in diesem Augenblick
+    pub fn jetzt() -> Umgebung {
+        let gpu = system::gpu();
+        let (ram_gesamt, ram_frei) = system::ram_mib();
+        Umgebung {
+            gpu_frei: gpu.as_ref().map_or(0.0, |g| g.frei),
+            gpu_gesamt: gpu.as_ref().map_or(0.0, |g| g.gesamt),
+            ram_frei,
+            ram_gesamt,
+        }
+    }
+}
+
+pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassung], messung: Option<&Messung>, u: &Umgebung) -> Plan {
+    let mut plan =
+        Plan { gpu_frei: u.gpu_frei, gpu_gesamt: u.gpu_gesamt, ram_frei: u.ram_frei, ram_gesamt: u.ram_gesamt, ..Plan::default() };
     // KV je Token: Messung > Eintrag in modelle.json > Schaetzung aus dem GGUF
     let (kib_q8, quelle) = if let Some(k) = messung.and_then(|m| m.kv_kib_q8(a)) {
         (k, "gemessen")
@@ -427,8 +413,7 @@ pub fn planen(
     };
     plan.kv_kib = kib_q8 * kv_faktor(&p.kv);
     plan.kv_quelle = quelle;
-    let kv = p.kontext as f64 * plan.kv_kib / 1024.0
-        + swa_mib(a, p.kontext, p.parameter.ubatch) * kv_faktor(&p.kv);
+    let kv = p.kontext as f64 * plan.kv_kib / 1024.0 + swa_mib(a, p.kontext, p.parameter.ubatch) * kv_faktor(&p.kv);
     let ub = p.parameter.ubatch.max(64) as f64;
     let rechen = match messung {
         Some(m) if m.rechen_mib > 0.0 && m.ubatch > 0 => {
@@ -491,21 +476,15 @@ pub fn planen(
             plan.gpu.push((Teil::Experten, a.experten_mib));
         }
         if !a.ist_moe() && voll > u.gpu_frei {
-            plan.hinweise.push(
-                "Das Modell passt nicht ganz in den freien Grafikspeicher. Kontext verkleinern oder GPU-Layer senken."
-                    .into(),
-            );
+            plan.hinweise
+                .push("Das Modell passt nicht ganz in den freien Grafikspeicher. Kontext verkleinern oder GPU-Layer senken.".into());
         }
     } else {
         let mut fest = a.dicht_mib + kv + rechen + reserve.max(RESERVE_MIB);
         if plan.bild_gpu {
             fest += bild;
         }
-        let mut cache = if p.cache_mib > 0 {
-            p.cache_mib as f64
-        } else {
-            (u.gpu_frei - fest).min(a.experten_mib)
-        };
+        let mut cache = if p.cache_mib > 0 { p.cache_mib as f64 } else { (u.gpu_frei - fest).min(a.experten_mib) };
         if cache < 2000.0 {
             plan.hinweise.push(format!(
                 "Nur {} GB Grafikspeicher frei: der Experten-Cache wird sehr klein, das Modell wird langsam.",
@@ -579,12 +558,12 @@ pub fn argumente(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<S
         let share = format!("{anteil:.2}");
         add(&["-cmoe", "--moe-cache-mib", &cache, "--moe-cache-cpu-share", &share]);
     }
-    if plan.bild_an {
-        if let Some(m) = &modell.mmproj {
-            add(&["--mmproj", m]);
-            if !plan.bild_gpu {
-                add(&["--no-mmproj-offload"]);
-            }
+    if plan.bild_an
+        && let Some(m) = &modell.mmproj
+    {
+        add(&["--mmproj", m]);
+        if !plan.bild_gpu {
+            add(&["--no-mmproj-offload"]);
         }
     }
     if plan.mtp_an {
@@ -599,8 +578,7 @@ pub fn argumente(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<S
         add(&["--repeat-penalty", &rep, "--presence-penalty", &pres, "--frequency-penalty", &freq]);
     } else {
         let s = &p.ohne_denken;
-        let (temp, top_p, top_k, min_p, pres) =
-            (zahl(s.temp), zahl(s.top_p), s.top_k.to_string(), zahl(s.min_p), zahl(s.presence_penalty));
+        let (temp, top_p, top_k, min_p, pres) = (zahl(s.temp), zahl(s.top_p), s.top_k.to_string(), zahl(s.min_p), zahl(s.presence_penalty));
         add(&["--reasoning", "off", "--temp", &temp, "--top-p", &top_p, "--top-k", &top_k, "--min-p", &min_p]);
         add(&["--presence-penalty", &pres]);
     }

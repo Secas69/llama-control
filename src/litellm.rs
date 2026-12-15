@@ -1,0 +1,505 @@
+//! LiteLLM als gemeinsamer Eingang fuer OpenCode & Co.:
+//! schreibt litellm\config.yaml im Datenordner (lokale Modelle ueber die Weiche, Bildmodelle, weitere Anbieter aus
+//! anbieter.json) und startet/stoppt den LiteLLM-Proxy; sichtbar gesteuert in der Ansicht „Dienste“.
+
+use crate::comfy::{self, BildModell};
+use crate::kern::{Art, Geteilt};
+use crate::prozess::{self, Dienstprozess};
+use crate::{konfig, netz, system, weiche};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+static PROZESS: Dienstprozess = Dienstprozess::neu();
+pub const MASTER_KEY: &str = "LITELLM_MASTER_KEY";
+/// zuletzt von den Anbietern geholte Modell-ids (fuer die Tabelle im Fenster)
+static GEHOLT: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+/// von Hand gestoppt: Neu einlesen startet LiteLLM dann nicht wieder
+static MANUELL_AUS: AtomicBool = AtomicBool::new(false);
+/// nur ein Neustart zur selben Zeit
+static AKTUALISIEREN: Mutex<()> = Mutex::new(());
+/// Diese .pth-Dateien bringen setuptools und pywin32 mit; jede andere ist verdaechtig
+/// (die verseuchten LiteLLM-Versionen vom Maerz 2026 legten eine .pth ab, die bei jedem Python-Start lief)
+const PTH_ERLAUBT: &[&str] = &["distutils-precedence.pth", "pywin32.pth"];
+
+/// Weitere Anbieter hinter LiteLLM (anbieter.json im LiteLLM-Ordner)
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Anbieter {
+    pub name: String,
+    pub base_url: String,
+    /// Name der Umgebungsvariable mit dem Schluessel (Wert steht in .env)
+    pub schluessel_env: String,
+    /// Modelle beim Erzeugen der Konfiguration von <base_url>/models holen
+    pub modelle_holen: bool,
+    /// Vorgaben fuer alle Modelle dieses Anbieters (model_info-Felder von LiteLLM)
+    pub standard: BTreeMap<String, Value>,
+    /// je Modell-id: zusaetzliche/abweichende model_info-Felder; {"aus": true} laesst es weg
+    pub modelle: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AnbieterDatei {
+    pub anbieter: Vec<Anbieter>,
+}
+
+/// Unterordner `litellm` neben modelle.json (venv, config.yaml, anbieter.json, .env)
+pub fn ordner() -> PathBuf {
+    konfig::daten_ordner().join("litellm")
+}
+
+pub fn log_pfad() -> PathBuf {
+    konfig::log_pfad("litellm.log")
+}
+
+/// Schluessel fuer LiteLLM: KEY=WERT-Zeilen aus .env, darueber die aktuellen Windows-Benutzervariablen
+/// (aus der Registry gelesen, damit ein neu eingetragener Schluessel ohne Neuanmeldung gilt)
+pub fn umgebung() -> BTreeMap<String, String> {
+    let mut env = env_datei();
+    let mut namen: Vec<String> = anbieter_laden().anbieter.iter().map(|a| a.schluessel_env.clone()).collect();
+    namen.push(MASTER_KEY.into());
+    for n in namen {
+        if let Some(w) = system::benutzer_variable(&n) {
+            env.insert(n, w);
+        }
+    }
+    env
+}
+
+/// nur die .env-Datei
+pub fn env_datei() -> BTreeMap<String, String> {
+    std::fs::read_to_string(env_pfad())
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|z| !z.is_empty() && !z.starts_with('#'))
+        .filter_map(|z| z.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        .collect()
+}
+
+/// Arten, die LiteLLM kennt (model_info.mode) und ihre Anzeige
+pub const ARTEN: &[(&str, &str)] = &[("chat", "Chat"), ("embedding", "Embedding"), ("image_generation", "Bild")];
+
+/// Art am Namen erraten, solange niemand sie festgelegt hat
+pub fn art_raten(id: &str) -> &'static str {
+    let n = id.to_lowercase();
+    if ["embed", "bge-", "/bge", "e5-", "gte-", "sentence-transformers", "mpnet", "minilm", "nomic-embed"].iter().any(|s| n.contains(s)) {
+        "embedding"
+    } else if ["image", "flux", "sdxl", "stable-diffusion", "dall-e", "imagen"].iter().any(|s| n.contains(s)) {
+        "image_generation"
+    } else {
+        "chat"
+    }
+}
+
+/// Wirksame model_info eines Anbieter-Modells: Vorgaben, Ausnahmen, erratene Art
+pub fn modell_info(a: &Anbieter, id: &str) -> serde_json::Map<String, Value> {
+    let mut info: serde_json::Map<String, Value> = a.standard.clone().into_iter().collect();
+    if let Some(extra) = a.modelle.get(id) {
+        info.extend(extra.clone());
+    }
+    info.entry("mode").or_insert(json!(art_raten(id)));
+    if info.get("mode").and_then(|m| m.as_str()) != Some("chat") {
+        // Werkzeuge/Denken gelten nur fuer Chat-Modelle
+        for k in ["supports_function_calling", "supports_tool_choice", "supports_reasoning"] {
+            info.remove(k);
+        }
+    }
+    info
+}
+
+/// Kleinbuchstaben, Ziffern, Punkt; alles andere wird zu „-“
+pub fn kurzname(s: &str) -> String {
+    let mut aus = String::new();
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || c == '.' {
+            aus.push(c);
+        } else if !aus.ends_with('-') && !aus.is_empty() {
+            aus.push('-');
+        }
+    }
+    aus.trim_matches('-').to_string()
+}
+
+/// Name, unter dem ein lokales Modell in LiteLLM/OpenCode erscheint
+pub fn name_lokal(m: &konfig::Modell) -> String {
+    m.litellm_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("lokal/{}", kurzname(m.anzeige())))
+}
+
+/// Name eines Anbieter-Modells in LiteLLM/OpenCode
+pub fn name_anbieter(a: &Anbieter, id: &str) -> String {
+    a.modelle
+        .get(id)
+        .and_then(|m| m.get("litellm_name"))
+        .and_then(|v| v.as_str())
+        .filter(|n| !n.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}/{}", kurzname(&a.name), kurzname(id.rsplit('/').next().unwrap_or(id))))
+}
+
+/// Name eines Bildmodells in LiteLLM/OpenCode
+pub fn name_bild(b: &BildModell) -> String {
+    if b.litellm_name.trim().is_empty() { format!("bild/{}", kurzname(&b.id)) } else { b.litellm_name.clone() }
+}
+
+/// zuletzt geholte Modelle eines Anbieters
+pub fn geholt(name: &str) -> Vec<String> {
+    GEHOLT.lock().unwrap().get(name).cloned().unwrap_or_default()
+}
+
+pub fn anbieter_speichern(d: &AnbieterDatei) -> Result<(), String> {
+    konfig::json_speichern(&anbieter_pfad(), d)
+}
+
+pub fn anbieter_laden() -> AnbieterDatei {
+    konfig::json_laden(&anbieter_pfad()).unwrap_or_default()
+}
+
+fn modelle_holen(a: &Anbieter, env: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+    let mut anfrage = netz::agent(Duration::from_secs(15)).get(&format!("{}/models", a.base_url.trim_end_matches('/')));
+    if let Some(k) = env.get(&a.schluessel_env) {
+        anfrage = anfrage.header("Authorization", &format!("Bearer {k}"));
+    }
+    let text = anfrage.call().map_err(|e| e.to_string())?.into_body().read_to_string().map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(v.get("data")
+        .and_then(|d| d.as_array())
+        .map(|l| l.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string)).collect())
+        .unwrap_or_default())
+}
+
+/// Erzeugt die LiteLLM-Konfiguration (JSON ist gueltiges YAML) und eine Liste von Hinweisen.
+pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
+    let mut hinweise = Vec::new();
+    let weiche = format!("http://127.0.0.1:{weiche_port}/v1");
+    let mut liste = Vec::new();
+    for m in konfig::modelle_laden().modelle {
+        if !Path::new(&m.datei).exists() || m.litellm == Some(false) {
+            continue;
+        }
+        let f = weiche::faehigkeiten(&m);
+        liste.push(json!({
+            "model_name": name_lokal(&m),
+            "litellm_params": {"model": format!("hosted_vllm/{}", m.id), "api_base": weiche, "api_key": "lokal",
+                                "timeout": 1800, "stream_timeout": 1800},
+            "model_info": {"mode": "chat", "max_input_tokens": m.kontext, "max_output_tokens": 8192,
+                           "supports_function_calling": f.werkzeuge, "supports_tool_choice": f.werkzeuge,
+                           "supports_vision": m.mmproj.is_some(), "supports_reasoning": f.denken,
+                           "input_cost_per_token": 0, "output_cost_per_token": 0,
+                           "description": m.anzeige()},
+        }));
+    }
+    for b in comfy::bilder_laden().bildmodelle {
+        liste.push(json!({
+            "model_name": name_bild(&b),
+            "litellm_params": {"model": format!("openai/{}", b.id), "api_base": weiche, "api_key": "lokal", "timeout": 1800},
+            "model_info": {"mode": "image_generation", "description": b.name},
+        }));
+    }
+    let env = umgebung();
+    for a in anbieter_laden().anbieter {
+        let mut ids: Vec<String> = a.modelle.keys().cloned().collect();
+        if a.modelle_holen {
+            match modelle_holen(&a, &env) {
+                Ok(geholt) => {
+                    GEHOLT.lock().unwrap().insert(a.name.clone(), geholt.clone());
+                    for id in geholt {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+                Err(e) => hinweise.push(format!("{}: Modellliste nicht abrufbar ({e}); nur eingetragene Modelle", a.name)),
+            }
+        }
+        ids.sort_by_key(|s| s.to_lowercase());
+        for id in ids {
+            let mut info = modell_info(&a, &id);
+            if info.remove("aus").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            info.remove("litellm_name");
+            info.entry("description").or_insert(json!(format!("{id} ({})", a.name)));
+            // ohne Schluessel irgendeinen Wert mitgeben: LiteLLM sucht sonst nach OPENAI_API_KEY
+            let schluessel = if a.schluessel_env.is_empty() { "ohne".into() } else { format!("os.environ/{}", a.schluessel_env) };
+            liste.push(json!({
+                "model_name": name_anbieter(&a, &id),
+                "litellm_params": {"model": format!("openai/{id}"), "api_base": a.base_url, "api_key": schluessel, "timeout": 1800},
+                "model_info": info,
+            }));
+        }
+    }
+    (
+        json!({
+            "model_list": liste,
+            "litellm_settings": {"drop_params": true, "num_retries": 0, "request_timeout": 1800},
+        }),
+        hinweise,
+    )
+}
+
+/// Konfiguration schreiben und LiteLLM (neu) starten, wenn sie sich geaendert hat oder es nicht laeuft.
+pub fn aktualisieren(z: &Geteilt) {
+    aktualisieren_mit(z, false);
+}
+
+/// Von Hand starten oder neu starten (auch ohne Aenderung)
+pub fn neu_starten(z: &Geteilt) {
+    MANUELL_AUS.store(false, Ordering::Relaxed);
+    aktualisieren_mit(z, true);
+}
+
+/// Von Hand anhalten: bleibt aus, bis jemand startet
+pub fn anhalten(z: &Geteilt) {
+    MANUELL_AUS.store(true, Ordering::Relaxed);
+    stoppen();
+    z.lock().unwrap().log("LiteLLM angehalten", Art::Info);
+}
+
+/// PID des laufenden LiteLLM
+pub fn pid() -> Option<u32> {
+    PROZESS.pid()
+}
+
+pub fn stoppen() {
+    PROZESS.beenden();
+}
+
+pub fn config_pfad() -> PathBuf {
+    ordner().join("config.yaml")
+}
+
+fn anbieter_pfad() -> PathBuf {
+    ordner().join("anbieter.json")
+}
+
+pub fn env_pfad() -> PathBuf {
+    ordner().join(".env")
+}
+
+fn venv_programm(name: &str) -> PathBuf {
+    ordner().join("venv").join("Scripts").join(name)
+}
+
+fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
+    let _sperre = AKTUALISIEREN.lock().unwrap_or_else(|e| e.into_inner());
+    let log = |text: String, art: Art| z.lock().unwrap().log(text, art);
+    let e = konfig::einstellungen_laden();
+    if !e.litellm && !erzwingen {
+        return;
+    }
+    let exe = venv_programm("litellm.exe");
+    if !exe.exists() {
+        return log(format!("LiteLLM fehlt: {}", exe.display()), Art::Warn);
+    }
+    let (konf, hinweise) = konfiguration(e.weiche_port);
+    for h in hinweise {
+        log(format!("LiteLLM: {h}"), Art::Warn);
+    }
+    let pfad = config_pfad();
+    let neu = serde_json::to_string_pretty(&konf).unwrap_or_default();
+    let geaendert = std::fs::read_to_string(&pfad).unwrap_or_default() != neu;
+    if geaendert && let Err(f) = konfig::text_speichern(&pfad, &neu) {
+        return log(format!("LiteLLM-Konfiguration nicht geschrieben: {f}"), Art::Fehler);
+    }
+    if !erzwingen && (MANUELL_AUS.load(Ordering::Relaxed) || (pid().is_some() && !geaendert)) {
+        return;
+    }
+    stoppen();
+    if let Some(wer) = port_belegt(e.litellm_port) {
+        return log(format!("LiteLLM startet nicht: Port {} ist von {wer} belegt.", e.litellm_port), Art::Fehler);
+    }
+    let mut befehl = Command::new(&exe);
+    befehl
+        .arg("--config")
+        .arg(&pfad)
+        .args(["--host", "127.0.0.1", "--port", &e.litellm_port.to_string()])
+        .current_dir(ordner())
+        .env("LITELLM_LOG", "WARNING")
+        .envs(umgebung());
+    match PROZESS.starten(&mut befehl, &log_pfad(), "LiteLLM-Start") {
+        Ok(_) => {
+            let anzahl = konf["model_list"].as_array().map_or(0, Vec::len);
+            log(format!("LiteLLM gestartet auf Port {} ({anzahl} Modelle)", e.litellm_port), Art::Info);
+        }
+        Err(f) => log(format!("LiteLLM startet nicht: {f}"), Art::Fehler),
+    }
+}
+
+/// Wer den Port nach kurzer Wartezeit noch belegt (ein eben beendetes LiteLLM braucht einen Moment)
+fn port_belegt(port: u16) -> Option<String> {
+    for _ in 0..6 {
+        system::port_pid(port)?;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let pid = system::port_pid(port)?;
+    Some(format!("{} (PID {pid})", system::prozess_name(pid).unwrap_or_else(|| "einem anderen Programm".into())))
+}
+
+// ---------------------------------------------------------------- Version und Update
+
+/// Python des venv, abgeschottet von Benutzerpaketen und Umgebungsvariablen
+fn python(argumente: &[&str]) -> std::io::Result<std::process::Output> {
+    system::befehl(venv_programm("python.exe")).arg("-I").args(argumente).output()
+}
+
+pub fn version_installiert() -> Option<String> {
+    let aus = python(&["-c", "import importlib.metadata as m; print(m.version('litellm'))"]).ok()?;
+    let v = String::from_utf8_lossy(&aus.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// Eine Version auf PyPI
+#[derive(Debug, Clone)]
+pub struct Version {
+    pub nummer: String,
+    /// JJJJ-MM-TT
+    pub datum: String,
+    pub alter_tage: i64,
+}
+
+/// Stabile Versionen von PyPI, neueste zuerst
+pub fn versionen() -> Result<Vec<Version>, String> {
+    let text = netz::agent(Duration::from_secs(30))
+        .get("https://pypi.org/pypi/litellm/json")
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_body()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let heute = tage_seit_1970(&system::heute());
+    let mut liste: Vec<Version> = v
+        .get("releases")
+        .and_then(|r| r.as_object())
+        .map(|r| {
+            r.iter()
+                .filter(|(ver, _)| ver.chars().all(|c| c.is_ascii_digit() || c == '.'))
+                .filter_map(|(ver, dateien)| {
+                    let l = dateien.as_array()?;
+                    if l.is_empty() || l.iter().all(|d| d.get("yanked").and_then(|y| y.as_bool()) == Some(true)) {
+                        return None;
+                    }
+                    let datum = l.iter().filter_map(|d| d.get("upload_time").and_then(|u| u.as_str())).min()?.get(..10)?.to_string();
+                    Some(Version { nummer: ver.clone(), alter_tage: heute - tage_seit_1970(&datum), datum })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    liste.sort_by_cached_key(|v| std::cmp::Reverse((v.datum.clone(), versions_schluessel(&v.nummer))));
+    liste.truncate(40);
+    Ok(liste)
+}
+
+fn versions_schluessel(v: &str) -> Vec<u64> {
+    v.split('.').map(|t| t.parse().unwrap_or(0)).collect()
+}
+
+/// Tage seit 1970 fuer JJJJ-MM-TT (fuer Altersvergleiche genuegt das)
+fn tage_seit_1970(d: &str) -> i64 {
+    let teile: Vec<i64> = d.split('-').filter_map(|t| t.parse().ok()).collect();
+    if teile.len() < 3 {
+        return 0;
+    }
+    let (mut j, m, t) = (teile[0], teile[1], teile[2]);
+    let m2 = if m <= 2 {
+        j -= 1;
+        m + 9
+    } else {
+        m - 3
+    };
+    let era = j.div_euclid(400);
+    let yoe = j - era * 400;
+    let doy = (153 * m2 + 2) / 5 + t - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// .pth-Dateien im venv, die nicht in der Erlaubnisliste stehen
+pub fn verdaechtige_pth() -> Vec<String> {
+    let sp = ordner().join("venv").join("Lib").join("site-packages");
+    std::fs::read_dir(sp)
+        .map(|it| {
+            it.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.to_lowercase().ends_with(".pth") && !PTH_ERLAUBT.contains(&n.as_str()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Installiert genau diese Version (pip im venv), prueft danach auf fremde .pth-Dateien und startet neu.
+pub fn installieren(version: &str, z: &Geteilt) -> Result<String, String> {
+    if !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err("Ungültige Versionsnummer.".into());
+    }
+    let war_an = pid().is_some();
+    stoppen();
+    z.lock().unwrap().log(format!("LiteLLM {version} wird installiert …"), Art::Info);
+    let paket = format!("litellm[proxy]=={version}");
+    let aus = python(&["-m", "pip", "install", "--disable-pip-version-check", "--no-input", &paket]).map_err(|e| e.to_string())?;
+    if let Ok(mut log) = prozess::log_oeffnen(&log_pfad()) {
+        use std::io::Write;
+        let _ = writeln!(log, "\n===== {} pip install {paket} =====", system::uhrzeit());
+        let _ = log.write_all(&aus.stdout);
+        let _ = log.write_all(&aus.stderr);
+    }
+    if !aus.status.success() {
+        let fehler = String::from_utf8_lossy(&aus.stderr);
+        let letzte: Vec<&str> = fehler.lines().rev().take(3).collect();
+        return Err(format!("pip ist gescheitert: {}", letzte.into_iter().rev().collect::<Vec<_>>().join(" / ")));
+    }
+    let fremd = verdaechtige_pth();
+    if !fremd.is_empty() {
+        MANUELL_AUS.store(true, Ordering::Relaxed);
+        let m = format!("Unbekannte .pth-Datei(en) im venv: {} – LiteLLM bleibt aus. Bitte prüfen!", fremd.join(", "));
+        z.lock().unwrap().log(&m, Art::Fehler);
+        return Err(m);
+    }
+    let neu = version_installiert().unwrap_or_default();
+    if war_an || !MANUELL_AUS.load(Ordering::Relaxed) {
+        neu_starten(z);
+    }
+    z.lock().unwrap().log(format!("LiteLLM {neu} installiert"), Art::Ok);
+    Ok(format!("LiteLLM {neu} installiert, keine fremden .pth-Dateien."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn namen_und_arten() {
+        assert_eq!(kurzname("Qwen4 35B-A3B (IQ4_XS)"), "qwen4-35b-a3b-iq4-xs");
+        assert_eq!(kurzname("DeepSeek-V4.1"), "deepseek-v4.1");
+        assert_eq!(art_raten("BAAI/bge-m3"), "embedding");
+        assert_eq!(art_raten("z-image-turbo"), "image_generation");
+        assert_eq!(art_raten("glm-5.2"), "chat");
+        let a = Anbieter { name: "Mein Anbieter".into(), ..Default::default() };
+        assert_eq!(name_anbieter(&a, "org/Modell_X"), "mein-anbieter/modell-x");
+    }
+
+    #[test]
+    fn nur_chat_behaelt_werkzeuge() {
+        let standard = [("supports_function_calling".to_string(), json!(true))].into_iter().collect();
+        let a = Anbieter { standard, ..Default::default() };
+        assert_eq!(modell_info(&a, "glm-5.2")["supports_function_calling"], json!(true));
+        assert!(!modell_info(&a, "bge-m3").contains_key("supports_function_calling"));
+    }
+
+    #[test]
+    fn tage() {
+        assert_eq!(tage_seit_1970("1970-01-01"), 0);
+        assert_eq!(tage_seit_1970("2024-03-01") - tage_seit_1970("2024-02-28"), 2);
+        assert_eq!(tage_seit_1970("2026-12-15"), 20802);
+    }
+}

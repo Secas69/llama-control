@@ -9,3 +9,8 @@ build.log
 /updates
 einstellungen.json
 messwerte.json
+*.defekt
+*.neu
+
+# LiteLLM-Dienst: venv, Schluessel und erzeugte Konfiguration bleiben lokal
+/litellm/
