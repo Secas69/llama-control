@@ -24,6 +24,7 @@ mod gguf;
 mod konfig;
 mod plan;
 mod startbefehl;
+mod startmodelle;
 // Helfer
 mod argumente;
 #[cfg(debug_assertions)]

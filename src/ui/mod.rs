@@ -31,11 +31,13 @@ use crate::fenster::{self, Fenster, Wunsch};
 use crate::kern::{Befehl, Geteilt, Steuerung, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
 use crate::plan::{self, Messung, Plan};
+use crate::vorgang::Vorgang;
 use crate::{analyse, comfy, litellm, tray};
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Hauptreiter im Kopf
@@ -79,6 +81,9 @@ struct App {
     einrichtung_offen: bool,
     /// gefundene Modelldateien und ob sie angehakt sind
     bibliothek: Option<Vec<(PathBuf, bool)>>,
+    startmodelle: Vorgang,
+    /// fertig geladenes Startmodell, das noch in die Liste muss
+    geladen: Arc<Mutex<Option<(usize, PathBuf)>>>,
     ordner: OrdnerWahl,
     llamacpp: LlamaCpp,
     dienste: Dienste,
@@ -147,6 +152,8 @@ impl App {
             profil: Profil::default(),
             profil_gespeichert: Profil::default(),
             bibliothek: None,
+            startmodelle: Vorgang::default(),
+            geladen: Default::default(),
             ordner,
             dialog: None,
             meldung: None,
@@ -288,6 +295,7 @@ impl App {
         while let Ok(wunsch) = self.wuensche.try_recv() {
             self.erfuellen(wunsch, ctx);
         }
+        self.startmodell_aufnehmen();
         // Schliessen heisst: in den Infobereich
         if ctx.input(|i| i.viewport().close_requested()) && !self.beenden {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

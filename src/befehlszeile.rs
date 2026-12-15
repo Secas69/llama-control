@@ -100,7 +100,7 @@ fn plan_ausgeben(m: &Modell, a: &Analyse, ms: u128, speicher: &Speicher) {
 /// mit LLAMA_CONTROL_DATEN in einem Testordner
 #[cfg(debug_assertions)]
 fn einrichten(a: &[String]) {
-    use crate::{comfy, kern, litellm, pakete, vorgang::Vorgang};
+    use crate::{comfy, kern, litellm, pakete, startmodelle, vorgang::Vorgang};
     use std::path::Path;
     let z = kern::Geteilt::default();
     let angabe = |i: usize| Path::new(a.get(i).map_or("", String::as_str));
@@ -121,6 +121,13 @@ fn einrichten(a: &[String]) {
             }
             konfig::modelle_speichern(&d)?;
             Ok(d.modelle.len().to_string())
+        }
+        "startmodell" => {
+            let m = &startmodelle::ALLE[a.get(1).and_then(|n| n.parse().ok()).unwrap_or(0)];
+            let pfad = m.holen(v)?;
+            let mut d = konfig::modelle_laden();
+            d.modelle.push(m.eintrag(&pfad, &d.modelle));
+            konfig::modelle_speichern(&d).map(|()| pfad.display().to_string())
         }
         "litellm" => litellm::einrichten(v, &z),
         "comfy" => comfy::uebernehmen(angabe(1)),

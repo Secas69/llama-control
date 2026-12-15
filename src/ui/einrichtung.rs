@@ -20,7 +20,7 @@ impl App {
             schritt(ui, "1", llama, "llama.cpp", text, |ui| self.llamacpp.einrichten(ui));
 
             let modelle = !self.daten.modelle.is_empty();
-            let text = "Das Wissen: Ein Modell ist eine große Datei mit der Endung .gguf. Leg sie in den Ordner unten und klick auf „Modelle suchen“.";
+            let text = "Das Wissen: Ein Modell ist eine große Datei mit der Endung .gguf. Leg sie in den Ordner unten und klick auf „Modelle suchen“, oder lade unten ein kleines zum Ausprobieren.";
             schritt(ui, "2", modelle, "Modelle", text, |ui| self.modelle_einrichten(ui, llama && !modelle));
 
             let text = "Freiwillig: verbindet andere Programme wie OpenCode mit deinen Modellen. Zum Chatten im Browser brauchst du es nicht.";
@@ -67,6 +67,7 @@ impl App {
             groessenhilfe(ui);
         }
         self.neue_modelle(ui);
+        self.startmodelle(ui);
     }
 
     /// Hinweis ueber der Modellansicht, solange llama.cpp fehlt

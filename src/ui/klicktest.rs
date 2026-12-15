@@ -48,6 +48,7 @@ fn erster_start(p: &mut Probe, ordner: &Path) {
     assert!(p.sichtbar("Willkommen bei Llama Control"));
     p.klick("Los geht’s");
     assert!(p.sichtbar("Willkommen bei Llama Control"), "ohne Modell geht es nicht weiter");
+    assert!(p.sichtbar("MiniCPM5 1B (0,7 GB)") && p.sichtbar("MiniCPM5 2B (1,6 GB)"));
     p.klick("Modelle suchen");
     p.klick("2 übernehmen");
     let ids: Vec<String> = konfig::modelle_laden().modelle.into_iter().map(|m| m.id).collect();
@@ -63,6 +64,17 @@ fn erster_start(p: &mut Probe, ordner: &Path) {
     p.klick("1 übernehmen");
     assert!(!p.sichtbar("Neue Modelle"));
     assert_eq!(konfig::modelle_laden().modelle.len(), 3);
+
+    // ein Startmodell ist fertig geladen; danach wieder weg, die uebrigen Schritte zaehlen drei
+    let pfad = ordner.join("modelle").join("MiniCPM5-1B-Q4_K_M.gguf");
+    std::fs::write(&pfad, beispiel()).unwrap();
+    *p.app.geladen.lock().unwrap() = Some((0, pfad.clone()));
+    p.ruhe();
+    let neu = konfig::modelle_laden().modelle.pop().unwrap();
+    assert_eq!((neu.name.as_str(), neu.sampling.unwrap().min_p), ("MiniCPM5 1B", 0.0));
+    p.app.daten.modelle.pop();
+    konfig::modelle_speichern(&p.app.daten).unwrap();
+    std::fs::remove_file(pfad).unwrap();
 }
 
 fn profile(p: &mut Probe, ordner: &Path) {

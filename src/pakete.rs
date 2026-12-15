@@ -85,8 +85,9 @@ pub fn holen(p: &Paket, v: &Vorgang) -> Result<PathBuf, String> {
     holen_nach(p, &konfig::daten_ordner().join("updates"), v)
 }
 
-fn holen_nach(p: &Paket, ordner: &Path, v: &Vorgang) -> Result<PathBuf, String> {
-    let soll = p.sha256.as_deref().ok_or_else(|| format!("{}: GitHub nennt keine Prüfsumme, deshalb nicht geladen.", p.name))?;
+/// Wie `holen`, in einen bestimmten Ordner
+pub fn holen_nach(p: &Paket, ordner: &Path, v: &Vorgang) -> Result<PathBuf, String> {
+    let soll = p.sha256.as_deref().ok_or_else(|| format!("{}: Es gibt keine Prüfsumme, deshalb nicht geladen.", p.name))?;
     let ziel = ordner.join(&p.name);
     if ziel.exists() && pruefsumme(&ziel).is_ok_and(|s| s.eq_ignore_ascii_case(soll)) {
         return Ok(ziel);
