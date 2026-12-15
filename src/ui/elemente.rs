@@ -725,6 +725,20 @@ pub fn zahl_stil(ui: &mut egui::Ui) {
 }
 
 /// Einzeiliges Textfeld mit fester Breite (in Tabellen schrumpft es sonst)
+/// Textfeld fuer Startoptionen. Solange darin getippt wird, bleibt der Text stehen, wie er ist.
+pub fn argumentfeld(ui: &mut egui::Ui, name: &str, argumente: &mut Vec<String>) -> bool {
+    let id = ui.make_persistent_id(name);
+    let mut text = if ui.memory(|m| m.has_focus(id)) { ui.data(|d| d.get_temp::<String>(id)) } else { None }
+        .unwrap_or_else(|| crate::argumente::text(argumente));
+    let feld = egui::TextEdit::multiline(&mut text).id(id).desired_rows(2).desired_width(f32::INFINITY).return_key(None);
+    let geaendert = ui.add(feld.font(egui::TextStyle::Monospace)).changed();
+    if geaendert {
+        *argumente = crate::argumente::teilen(&text);
+    }
+    ui.data_mut(|d| d.insert_temp(id, text));
+    geaendert
+}
+
 pub fn textfeld(ui: &mut egui::Ui, text: &mut String, breite: f32, vorschlag: &str) -> egui::Response {
     let feld = egui::TextEdit::singleline(text).hint_text(vorschlag).align(egui::Align2::LEFT_CENTER);
     ui.add_sized([breite, 32.0], feld)

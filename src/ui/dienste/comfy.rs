@@ -4,7 +4,7 @@ use super::Dienste;
 use crate::kern::Geteilt;
 use crate::ui::elemente::*;
 use crate::ui::ordner::{OrdnerWahl, Zweck};
-use crate::{comfy, litellm};
+use crate::{argumente, comfy, litellm};
 use eframe::egui::{self, RichText};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -71,8 +71,8 @@ impl Dienste {
                     ordner.oeffnen(Zweck::ComfyUI);
                 }
             });
-            zeile(ui, "Startoptionen", |ui| {
-                ui.add(egui::Label::new(RichText::new(b.comfy_argumente.join(" ")).monospace()).wrap());
+            zeile(ui, "Modellordner", |ui| {
+                ui.label(RichText::new(b.modelle_pfad().display().to_string()).monospace());
             });
         });
     }
@@ -244,32 +244,114 @@ impl Dienste {
             b.bildmodelle.push(neu);
             *geaendert = true;
         }
-        ui.add_space(8.0);
-        let ordner = b.comfy_ordner.clone();
-        klappkarte(ui, "ComfyUI-Einrichtung", &ordner, false, |ui| {
-            zeile(ui, "Adresse", |ui| *geaendert |= textfeld(ui, &mut b.comfy_url, 420.0, "http://127.0.0.1:8188").changed());
-            zeile(ui, "Ordner (portable)", |ui| {
-                *geaendert |= textfeld(ui, &mut b.comfy_ordner, 420.0, "leer = nicht selbst starten").changed();
-            });
-            zeile(ui, "Startoptionen", |ui| {
-                let mut text = b.comfy_argumente.join(" ");
-                let breite = ui.available_width();
-                if textfeld(ui, &mut text, breite, "").changed() {
-                    b.comfy_argumente = text.split_whitespace().map(str::to_string).collect();
-                    *geaendert = true;
-                }
-            });
-        });
         if neu_lesen {
             self.comfy_dateien = None;
         }
     }
 }
 
+impl Dienste {
+    /// Reiter „Startoptionen“: die haeufigen als Schalter, alle uebrigen als Text
+    pub(super) fn comfy_startoptionen(&mut self, ui: &mut egui::Ui, ordner: &mut OrdnerWahl) {
+        let laeuft = self.comfy_an();
+        let (b, geaendert) = self.bilder.bearbeiten(comfy::bilder_laden);
+        if laeuft {
+            hinweis(ui, "ComfyUI läuft gerade. Änderungen gelten ab dem nächsten Start.");
+        }
+        karte(ui, |ui| {
+            titel_einfach(ui, "Ordner und Adresse");
+            zeile(ui, "Modellordner", |ui| {
+                ui.label(RichText::new(b.modelle_pfad().display().to_string()).monospace());
+                if knopf(ui, ordner.frei(), Some(symbol::ORDNER), "Ändern").clicked() {
+                    ordner.oeffnen(Zweck::ComfyModelle);
+                }
+                if !b.modell_ordner.is_empty() && knopf(ui, true, None, "Standard").clicked() {
+                    b.modell_ordner.clear();
+                    self.comfy_dateien = None;
+                    *geaendert = true;
+                }
+            });
+            if !b.modelle_pfad().is_dir() {
+                meldung(ui, Ton::Fehler, "Diesen Ordner gibt es nicht.");
+            }
+            zeile(ui, "Adresse", |ui| *geaendert |= textfeld(ui, &mut b.comfy_url, 420.0, "http://127.0.0.1:8188").changed());
+        });
+        karte(ui, |ui| {
+            titel_einfach(ui, "Speicher und Anzeige");
+            let a = &mut b.comfy_argumente;
+            zeile(ui, "Grafikspeicher", |ui| {
+                const ARTEN: [(&str, &str); 4] =
+                    [("", "Automatisch"), ("--highvram", "Modelle behalten"), ("--novram", "Minimal"), ("--cpu", "Nur Prozessor")];
+                let alt =
+                    ["--highvram", "--novram", "--cpu", "--lowvram", "--gpu-only"].into_iter().find(|n| argumente::hat(a, n)).unwrap_or("");
+                let mut neu = alt;
+                segmente(ui, &mut neu, &ARTEN);
+                if neu != alt {
+                    argumente::schalten(a, alt, false);
+                    if !neu.is_empty() {
+                        argumente::schalten(a, neu, true);
+                    }
+                    *geaendert = true;
+                }
+            });
+            zeile(ui, "Für andere freihalten", |ui| {
+                let mut gb: f32 = argumente::wert(a, "--reserve-vram").and_then(|w| w.parse().ok()).unwrap_or(0.0);
+                zahl_stil(ui);
+                let feld = egui::DragValue::new(&mut gb).range(0.0..=64.0).speed(0.1).max_decimals(1).suffix(" GB");
+                if ui.add_sized([122.0, 32.0], feld).changed() {
+                    let text = format!("{}", (gb * 10.0).round() / 10.0);
+                    argumente::wert_setzen(a, "--reserve-vram", (gb > 0.0).then_some(text.as_str()));
+                    *geaendert = true;
+                }
+                hinweis(ui, if gb > 0.0 { "bleiben für Spiele und Windows frei" } else { "0 = ComfyUI entscheidet" });
+            });
+            zeile(ui, "Arbeitsspeicher schonen", |ui| {
+                let mut an = argumente::hat(a, "--disable-pinned-memory");
+                if schalter(ui, &mut an, "Modelle nicht fest im RAM verankern").changed() {
+                    argumente::schalten(a, "--disable-pinned-memory", an);
+                    *geaendert = true;
+                }
+            });
+            zeile(ui, "Vorschau", |ui| {
+                let mut an = argumente::wert(a, "--preview-method").is_some_and(|w| w != "none");
+                if schalter(ui, &mut an, "Bild schon beim Rechnen zeigen").changed() {
+                    argumente::wert_setzen(a, "--preview-method", an.then_some("auto"));
+                    *geaendert = true;
+                }
+            });
+        });
+        karte(ui, |ui| {
+            ui.horizontal(|ui| {
+                titel(ui, "Alle Optionen");
+                rechts(ui, |ui| {
+                    if b.comfy_argumente != comfy::argumente_vorgabe() && knopf(ui, true, None, "Zurücksetzen").clicked() {
+                        b.comfy_argumente = comfy::argumente_vorgabe();
+                        *geaendert = true;
+                    }
+                });
+            });
+            *geaendert |= argumentfeld(ui, "comfy_argumente", &mut b.comfy_argumente);
+            ui.add_space(4.0);
+            hinweis(ui, "So wird ComfyUI gestartet:");
+            let befehl = format!("python_embeded\\python.exe {}", argumente::text(&b.startargumente()));
+            ui.add(egui::Label::new(RichText::new(befehl).monospace()).wrap());
+            ui.hyperlink_to("Liste aller Optionen", "https://docs.comfy.org/development/comfyui-server/startup-flags");
+        });
+    }
+
+    /// Gewaehlter Modellordner; gilt nach „Speichern“
+    pub fn comfy_modelle_gewaehlt(&mut self, pfad: &Path) {
+        let (b, geaendert) = self.bilder.bearbeiten(comfy::bilder_laden);
+        b.modell_ordner = pfad.to_string_lossy().into_owned();
+        *geaendert = true;
+        self.comfy_dateien = None;
+    }
+}
+
 /// Dateien in den ComfyUI-Modellordnern (eigener Ordner und extra_model_paths.yaml)
 fn comfy_dateien(b: &comfy::BildEinstellungen) -> BTreeMap<&'static str, Vec<String>> {
     let comfy = PathBuf::from(&b.comfy_ordner).join("ComfyUI");
-    let mut basen = vec![comfy.join("models")];
+    let mut basen = vec![b.modelle_pfad()];
     if let Ok(t) = std::fs::read_to_string(comfy.join("extra_model_paths.yaml")) {
         basen.extend(t.lines().filter_map(|z| z.trim().strip_prefix("base_path:")).map(|p| PathBuf::from(p.trim().trim_matches('"'))));
     }

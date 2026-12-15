@@ -49,7 +49,7 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
 | LiteLLM, optional | Installs the recommended version with its own Python. Nothing needs to be installed beforehand |
 | ComfyUI, optional | Downloads the portable build for NVIDIA cards, or uses one you already have |
 
-Every GitHub download is checked against its SHA-256 checksum. Each step also accepts an existing installation.
+Startup options for ComfyUI, including a separate folder for all image models, are in the **Startoptionen** tab. Every GitHub download is checked against its SHA-256 checksum. Each step also accepts an existing installation.
 
 New to local models? Info icons explain every setting in plain language with a recommendation, and each tab has a short
 introduction. The **?** button in the header turns this help off and on. Once a model is running, **Im Browser chatten** opens

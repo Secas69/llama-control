@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod api;
+mod argumente;
 #[cfg(debug_assertions)]
 mod attrappe;
 mod comfy;

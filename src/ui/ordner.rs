@@ -13,6 +13,8 @@ pub enum Zweck {
     LiteLLM,
     /// vorhandenes ComfyUI (portable) oder Ordner, in den es installiert wird
     ComfyUI,
+    /// Ordner mit allen Bildmodellen
+    ComfyModelle,
 }
 
 #[derive(Default)]
@@ -33,12 +35,14 @@ impl OrdnerWahl {
             Zweck::LlamaCpp => "Ordner für llama.cpp",
             Zweck::LiteLLM => "Ordner für LiteLLM",
             Zweck::ComfyUI => "Ordner mit ComfyUI portable, oder wohin es installiert werden soll",
+            Zweck::ComfyModelle => "Ordner mit den Bildmodellen (darin checkpoints, loras, vae …)",
         };
         let start = match zweck {
             Zweck::Modelle => crate::konfig::modell_ordner(),
             Zweck::LlamaCpp => crate::konfig::llama_ordner(),
             Zweck::LiteLLM => crate::konfig::litellm_ordner(),
             Zweck::ComfyUI => crate::comfy::bilder_laden().comfy_ordner.into(),
+            Zweck::ComfyModelle => crate::comfy::bilder_laden().modelle_pfad(),
         };
         let (tx, rx) = channel();
         self.0 = Some((zweck, rx));

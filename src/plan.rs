@@ -629,7 +629,7 @@ pub fn argumente(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<S
     let seed = pa.seed.to_string();
     let n = pa.n_predict.to_string();
     add(&["--seed", &seed, "-n", &n]);
-    v.extend(p.extra.split_whitespace().map(str::to_string));
+    v.extend(crate::argumente::teilen(&p.extra));
     v
 }
 

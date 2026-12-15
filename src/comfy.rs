@@ -1,5 +1,6 @@
 //! ComfyUI: Bildmodelle (bilder.json), Start und Ende des Dienstes, Bilder rechnen.
 
+use crate::argumente;
 use crate::kern::{Art, Geteilt};
 use crate::laden::{self, Paket};
 use crate::prozess::{self, Dienstprozess};
@@ -23,6 +24,8 @@ pub struct BildEinstellungen {
     /// ComfyUI portable; leer = nicht selbst starten
     pub comfy_ordner: String,
     pub comfy_argumente: Vec<String>,
+    /// Ordner mit allen Bildmodellen; leer = ComfyUI\models
+    pub modell_ordner: String,
     pub bildmodelle: Vec<BildModell>,
 }
 
@@ -73,17 +76,41 @@ impl Default for BildEinstellungen {
         BildEinstellungen {
             comfy_url: "http://127.0.0.1:8188".into(),
             comfy_ordner: String::new(),
-            comfy_argumente: vec![
-                "-s".into(),
-                r"ComfyUI\main.py".into(),
-                "--windows-standalone-build".into(),
-                "--disable-pinned-memory".into(),
-                "--disable-auto-launch".into(),
-            ],
+            comfy_argumente: argumente_vorgabe(),
+            modell_ordner: String::new(),
             bildmodelle: vec![flux],
         }
     }
 }
+
+pub fn argumente_vorgabe() -> Vec<String> {
+    argumente::teilen(r"-s ComfyUI\main.py --windows-standalone-build --disable-pinned-memory --disable-auto-launch")
+}
+
+impl BildEinstellungen {
+    /// Ordner, in dem ComfyUI seine Modelle sucht
+    pub fn modelle_pfad(&self) -> PathBuf {
+        match (self.modell_ordner.as_str(), argumente::wert(&self.comfy_argumente, MODELLE)) {
+            ("", None) => Path::new(&self.comfy_ordner).join("ComfyUI").join("models"),
+            ("", Some(o)) | (o, _) => PathBuf::from(o),
+        }
+    }
+
+    /// Argumente fuer den Start: die eingestellten, dazu Modellordner und Port aus der Adresse
+    pub fn startargumente(&self) -> Vec<String> {
+        let mut a = self.comfy_argumente.clone();
+        if !self.modell_ordner.is_empty() {
+            argumente::wert_setzen(&mut a, MODELLE, Some(&self.modell_ordner));
+        }
+        let port = self.comfy_url.trim_end_matches('/').rsplit(':').next().filter(|p| p.parse::<u16>().is_ok());
+        if let Some(p) = port.filter(|p| *p != "8188" && !argumente::hat(&a, "--port")) {
+            argumente::wert_setzen(&mut a, "--port", Some(p));
+        }
+        a
+    }
+}
+
+const MODELLE: &str = "--models-directory";
 
 fn bilder_pfad() -> PathBuf {
     konfig::daten_pfad("bilder.json")
@@ -304,8 +331,11 @@ pub fn sicherstellen(b: &BildEinstellungen, z: &Geteilt) -> Result<(), String> {
     if !python.exists() {
         return Err(format!("{} fehlt.", python.display()));
     }
+    if !b.modell_ordner.is_empty() && !b.modelle_pfad().is_dir() {
+        return Err(format!("Der Modellordner {} fehlt (Reiter ComfyUI, „Startoptionen“).", b.modell_ordner));
+    }
     let pid = PROZESS
-        .starten(Command::new(&python).args(&b.comfy_argumente).current_dir(&ordner), &log_pfad(), "ComfyUI-Start")
+        .starten(Command::new(&python).args(b.startargumente()).current_dir(&ordner), &log_pfad(), "ComfyUI-Start")
         .map_err(|e| format!("ComfyUI startet nicht: {e}"))?;
     z.lock().unwrap().log(format!("ComfyUI gestartet (PID {pid})"), Art::Info);
     let t = Instant::now();
@@ -447,6 +477,17 @@ fn base64_kodieren(d: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startargumente() {
+        let mut b = BildEinstellungen { comfy_ordner: r"D:\c".into(), ..Default::default() };
+        assert_eq!(b.startargumente(), argumente_vorgabe());
+        assert_eq!(b.modelle_pfad(), Path::new(r"D:\c\ComfyUI\models"));
+        b.modell_ordner = r"D:\meine modelle".into();
+        b.comfy_url = "http://127.0.0.1:8190/".into();
+        assert!(argumente::text(&b.startargumente()).ends_with(r#"--models-directory "D:\meine modelle" --port 8190"#));
+        assert_eq!(b.modelle_pfad(), Path::new(r"D:\meine modelle"));
+    }
 
     #[test]
     fn version_und_ordner() {

@@ -197,6 +197,7 @@ impl App {
                 self.dienste.litellm_ordner_gewaehlt(&self.z);
             }
             Zweck::ComfyUI => self.dienste.comfy_ordner_gewaehlt(&self.z, pfad),
+            Zweck::ComfyModelle => self.dienste.comfy_modelle_gewaehlt(&pfad),
         }
     }
 }

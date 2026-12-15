@@ -33,6 +33,7 @@ enum Reiter {
     Anbieter,
     Schluessel,
     Bildmodelle,
+    Startoptionen,
     Protokoll,
     Konfiguration,
 }
@@ -49,7 +50,7 @@ impl Dienst {
                 Reiter::Protokoll,
                 Reiter::Konfiguration,
             ],
-            Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Protokoll],
+            Dienst::ComfyUI => &[Reiter::Uebersicht, Reiter::Bildmodelle, Reiter::Startoptionen, Reiter::Protokoll],
         }
     }
 }
@@ -63,6 +64,7 @@ impl Reiter {
             Reiter::Anbieter => "Anbieter",
             Reiter::Schluessel => "Schlüssel",
             Reiter::Bildmodelle => "Bildmodelle",
+            Reiter::Startoptionen => "Startoptionen",
             Reiter::Protokoll => "Protokoll",
             Reiter::Konfiguration => "config.yaml",
         }
@@ -248,6 +250,7 @@ impl Dienste {
                 (Reiter::Anbieter, _) => self.litellm_anbieter(ui),
                 (Reiter::Schluessel, _) => self.litellm_schluessel(ui),
                 (Reiter::Bildmodelle, _) => self.comfy_bildmodelle(ui),
+                (Reiter::Startoptionen, _) => self.comfy_startoptionen(ui, ordner),
                 (Reiter::Konfiguration, _) => {
                     hinweis(ui, "Von Llama Control erzeugt, nur zum Lesen. Ändern geht über „Modelle“, „Anbieter“ und „Schlüssel“.");
                     nur_lesen(ui, std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
@@ -317,13 +320,19 @@ impl Dienste {
             ui.spacing_mut().item_spacing.x = 8.0;
             rechts(ui, |ui| {
                 if hauptknopf(ui, self.litellm_vorgang.frei(), symbol::SPEICHERN, "Speichern")
-                    .on_hover_text("schreiben und LiteLLM neu starten")
+                    .on_hover_text("LiteLLM startet neu, wenn sich dort etwas ändert")
                     .clicked()
                 {
                     if schluessel {
                         self.schluessel_speichern(z);
                     } else {
+                        // Bildmodelle und Startoptionen: LiteLLM nur neu starten, wenn sich dort etwas aendert
+                        let nur_bilder = !self.modelle.geaendert && !self.anbieter.geaendert;
                         match self.entwuerfe_schreiben() {
+                            Ok(()) if nur_bilder => self.hintergrund("Wird gespeichert …", z, |z| {
+                                proxy::aktualisieren(z);
+                                Ok("Gespeichert. Startoptionen gelten ab dem nächsten Start von ComfyUI.".into())
+                            }),
                             Ok(()) => self.uebernehmen(z, "Gespeichert"),
                             Err(e) => self.melden(Err(format!("Nicht gespeichert: {e}"))),
                         }

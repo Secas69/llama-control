@@ -24,6 +24,9 @@ Nötig sind Windows 10 oder 11 und am besten eine NVIDIA-Karte. Auf dem PC muss 
 - **LiteLLM** bringt über [uv](https://github.com/astral-sh/uv) sein eigenes Python mit; dabei entsteht ein zufälliger Zugangsschlüssel.
 - **ComfyUI** ist die portable Fassung für NVIDIA. Aktualisiert wird mit dessen eigenem Updater (stabile Fassung, mit Sicherungszweig).
 
+Startoptionen von ComfyUI stehen im Reiter „Startoptionen“, darunter ein eigener Ordner für alle Bildmodelle (`--models-directory`).
+Für llama-server gibt es je Profil „Weitere Argumente“ unter „Erweitert“.
+
 Alle Downloads von GitHub werden mit der SHA-256-Summe verglichen. Eigene Ordner stehen in `einstellungen.json`
 (`llama_ordner`, `modell_ordner`, `litellm_ordner`) und `bilder.json` (`comfy_ordner`).
 

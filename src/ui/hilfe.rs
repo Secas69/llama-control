@@ -194,7 +194,33 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ("CFG", "Wie streng sich das Bild an deinen Text hält. Zu hoch wirkt übersättigt.", "1 bei FLUX, sonst 4 bis 7."),
     ("Sampler", "Das Rechenverfahren, mit dem das Bild entsteht.", "euler."),
     ("Scheduler", "Wie die Schritte verteilt werden.", "simple."),
-    ("Startoptionen", "Zusätzliche Befehle beim Start von ComfyUI.", "So lassen."),
+    (
+        "Modellordner",
+        "Hier sucht ComfyUI alle Bildmodelle, auch die seiner Erweiterungen. Darin liegen Unterordner wie checkpoints, loras und vae. Mit einem eigenen Ordner kannst du ComfyUI löschen und neu installieren, ohne Modelle zu verlieren.",
+        "Am Anfang so lassen. Ein eigener Ordner lohnt sich, wenn mehrere Programme dieselben Modelle benutzen.",
+    ),
+    ("Adresse", "Unter dieser Adresse ist ComfyUI auf deinem PC erreichbar.", "So lassen, außer der Port 8188 ist schon belegt."),
+    (
+        "Grafikspeicher",
+        "Wie ComfyUI mit dem Speicher der Grafikkarte umgeht. „Modelle behalten“ ist schneller bei vielen Bildern hintereinander, „Minimal“ hilft bei sehr knappem Speicher, „Nur Prozessor“ ist sehr langsam.",
+        "Automatisch.",
+    ),
+    (
+        "Für andere freihalten",
+        "So viel Grafikspeicher benutzt ComfyUI nicht. Hilft, wenn nebenher ein Spiel läuft oder der PC beim Bilderrechnen ruckelt.",
+        "0, bei Rucklern 1 bis 2 GB.",
+    ),
+    (
+        "Arbeitsspeicher schonen",
+        "ComfyUI hält Modelle sonst fest im Arbeitsspeicher, Windows kann diesen Platz dann nicht anders nutzen.",
+        "An bei 32 GB Arbeitsspeicher oder weniger.",
+    ),
+    ("Vorschau", "Zeigt in ComfyUI ein grobes Bild, während noch gerechnet wird.", "Geschmackssache, kostet kaum Zeit."),
+    (
+        "Alle Optionen",
+        "Hier stehen alle Startbefehle im Klartext, auch die von den Schaltern oben. Pfade mit Leerzeichen gehören in Anführungszeichen.",
+        "Nur ändern, wenn eine Anleitung das verlangt.",
+    ),
 ];
 
 /// Einfuehrung eines Reiters

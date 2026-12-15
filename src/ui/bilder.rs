@@ -33,6 +33,7 @@ const SCHRITTE: &[(&str, Ansicht, usize, bool, bool)] = &[
     ("8_litellm_schluessel", Ansicht::Dienst(Dienst::LiteLLM), 4, false, true),
     ("9_comfy_uebersicht", Ansicht::Dienst(Dienst::ComfyUI), 0, false, true),
     ("10_comfy_bildmodelle", Ansicht::Dienst(Dienst::ComfyUI), 1, false, true),
+    ("19_comfy_startoptionen", Ansicht::Dienst(Dienst::ComfyUI), 2, false, true),
     ("12_anderes_modell", Ansicht::Modelle, 2, true, true),
     ("16_startfrage", Ansicht::Modelle, 3, false, true),
     ("17_klick_info_profil", Ansicht::Modelle, 0, false, true),
