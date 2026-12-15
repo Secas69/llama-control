@@ -24,26 +24,20 @@ impl App {
             }
             hilfe::info(ui, "Websuche im Chat");
         });
-        zeile(ui, "Agent-Modus", |ui| {
-            let mut stufe = self.einst.dateien.clone();
-            segmente(
-                ui,
-                &mut stufe,
-                &[("aus", "Aus"), ("ordner", "Nur Arbeitsordner"), ("lesen", "Überall lesen"), ("alles", "Darf alles")],
-            );
-            if stufe != self.einst.dateien {
-                self.einstellen(|e| e.dateien = stufe);
+        ui.horizontal(|ui| {
+            let mut an = self.einst.agent;
+            if schalter(ui, &mut an, "Agent-Modus").changed() {
+                self.einstellen(|e| {
+                    e.agent = an;
+                    // das Verlassen gilt nie stillschweigend weiter
+                    e.agent_verlassen = false;
+                });
             }
+            hilfe::info(ui, "Agent-Modus");
         });
-        let stufe = self.einst.dateien.as_str();
-        if !matches!(stufe, "ordner" | "lesen" | "alles") {
+        if !self.einst.agent {
             return;
         }
-        let (ton, text) = match stufe {
-            "ordner" => (Ton::Gut, "Der Agent verlässt diesen Ordner nicht. Er liest und schreibt nur dort."),
-            "lesen" => (Ton::Warnung, "Der Agent beginnt hier, kann aber überall auf dem PC lesen. Ändern kann er nichts."),
-            _ => (Ton::Warnung, "Der Agent beginnt hier, kann den Ordner aber verlassen, überall Dateien ändern und Befehle ausführen."),
-        };
         let ordner = konfig::arbeitsordner(&self.einst);
         zeile(ui, "Arbeitsordner", |ui| {
             pfadtext(ui, &ordner, 170.0);
@@ -54,10 +48,18 @@ impl App {
                 system::im_explorer(&ordner);
             }
         });
-        ui.horizontal(|ui| {
-            punkt(ui, ton);
-            ui.add(egui::Label::new(text).wrap());
-        });
+        let mut hinaus = self.einst.agent_verlassen;
+        if !hinaus {
+            hinweis(ui, "Der Agent liest und schreibt nur in diesem Ordner und verlässt ihn nicht. Befehle ausführen kann er nicht.");
+        }
+        if ui.checkbox(&mut hinaus, "Darf den Arbeitsordner verlassen und Befehle ausführen").changed() {
+            self.einstellen(|e| e.agent_verlassen = hinaus);
+        }
+        if hinaus {
+            let text =
+                "Der Agent kann jetzt überall auf dem PC Dateien lesen, ändern und mit Befehlen auch löschen. Lies jede Nachfrage im Chat.";
+            ui.add(egui::Label::new(egui::RichText::new(text).color(Ton::Warnung.farbe(&farben(ui)))).wrap());
+        }
         if self.einst.websuche {
             hinweis(ui, "Mit der Websuche zusammen könnten Inhalte gelesener Dateien nach außen gelangen.");
         }

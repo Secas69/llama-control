@@ -65,9 +65,8 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
 - **Startmodelle:** Wer noch kein Modell hat, lädt beim ersten Start oder unter „Modelle suchen“ mit einem Klick MiniCPM5 1B (0,7 GB)
   oder 2B (1,6 GB) von Hugging Face, mit fester Prüfsumme und den Werten des Herstellers.
-- **Agent-Modus:** Was das Modell im Chat auf dem PC darf, ab Werk aus: „Nur Arbeitsordner“ (lesen und schreiben, feste Grenze), „überall
-  lesen“ oder „darf alles“ (auch Befehle). Alle Stufen arbeiten im selben Arbeitsordner, der in Llama Control steht. Die Werkzeuge sind
-  ein eigener MCP-Server statt `--tools`, sonst hätte der Chat noch eine zweite Ordnerwahl. Der Chat fragt vor jedem Zugriff.
+- **Agent-Modus:** Im Chat darf das Modell Dateien lesen und schreiben, aber nur im Arbeitsordner. Ab Werk aus.
+  Verlassen darf es ihn nur mit einem eigenen Haken, der auch Befehle erlaubt und beim Ausschalten verfällt. Die Werkzeuge sind ein eigener MCP-Server statt `--tools`, denn die kennen keine Ordnergrenze.
 - **Websuche im Chat:** Der Schalter links gibt dem Chat im Browser die Suche von Exa, ohne Konto und ohne Einrichtung. Ab Werk
   aus, denn die Suchanfragen verlassen den PC. llama-server startet dafür `LlamaControl.exe --websuche` als MCP-Server.
 - **Entladen bei Ruhe:** Kommt so lange keine Anfrage wie unter „Entladen nach“ eingestellt (Standard 30 Minuten), wird das
@@ -180,7 +179,7 @@ miteinander: `Geteilt` ist der Zustand zum Lesen, `Steuerung` nimmt Befehle an.
 | `weiche` | OpenAI-kompatibler Eingang 8098; wechselt zwischen Sprachmodell und Bild |
 | `api`, `mcp` | Steuer-API 8099; MCP-Server (stdio) |
 | `startmodelle` | zwei kleine Modelle zum Loslegen herunterladen |
-| `arbeitsordner` | MCP-Server für den Chat: Werkzeuge des Agent-Modus mit Stufen und Ordnergrenze |
+| `arbeitsordner` | MCP-Server für den Chat: Werkzeuge des Agent-Modus mit fester Ordnergrenze |
 | `websuche` | MCP-Server für den Chat, reicht die Suche an Exa weiter |
 | `tray`, `fenster` | Symbol im Infobereich; Griff, mit dem andere Threads das Fenster zeigen oder wecken |
 | `llamacpp` | llama.cpp installieren und aktualisieren |

@@ -1,7 +1,8 @@
-//! Werkzeuge des Agent-Modus: `LlamaControl.exe --arbeitsordner <Ordner> <Stufe>` ist ein MCP-Server (stdio), den
-//! llama-server startet. Alle Stufen arbeiten im selben Ordner. Die Werkzeuge von llama.cpp kennen keine Grenze und
-//! bringen im Chat eine zweite, eigene Ordnerwahl mit; deshalb werden sie nicht benutzt.
-//! Jeder Pfad geht durch `Arbeitsordner::pfad`, jedes Werkzeug durch `Stufe::erlaubt`.
+//! Werkzeuge des Agent-Modus: `LlamaControl.exe --arbeitsordner <Ordner>` ist ein MCP-Server (stdio), den llama-server
+//! startet. Der Agent liest und schreibt nur in diesem Ordner; jeder Pfad geht durch `Arbeitsordner::pfad`.
+//! Nur mit `--verlassen` dahinter (eigener Haken in den Einstellungen) darf er hinaus und Befehle ausfuehren; ein
+//! Befehl liesse sich nicht auf den Ordner begrenzen.
+//! Die Werkzeuge von llama.cpp (`--tools`) kennen keine Grenze und bringen im Chat eine zweite Ordnerwahl mit.
 
 use crate::{felder, mcp, system};
 use serde_json::{Value, json};
@@ -15,47 +16,17 @@ const MAX_EINTRAEGE: usize = 500;
 
 /// laenger darf ein Befehl nicht laufen
 pub const BEFEHL_SEKUNDEN: u64 = 120;
+pub const VERLASSEN: &str = "--verlassen";
 
-/// Was das Modell darf; die Namen stehen so in einstellungen.json
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Stufe {
-    /// lesen und schreiben, aber nur im Arbeitsordner
-    Ordner,
-    /// ueberall lesen, nirgends schreiben
-    Lesen,
-    /// ueberall lesen und schreiben, dazu Befehle
-    Alles,
-}
-
-impl Stufe {
-    pub fn aus(name: &str) -> Option<Stufe> {
-        match name {
-            "ordner" => Some(Stufe::Ordner),
-            "lesen" => Some(Stufe::Lesen),
-            "alles" => Some(Stufe::Alles),
-            _ => None,
-        }
-    }
-
-    fn erlaubt(self, werkzeug: &str) -> bool {
-        match werkzeug {
-            "list_files" | "read_file" | "search_files" => true,
-            "write_file" | "edit_file" => self != Stufe::Lesen,
-            "run_command" => self == Stufe::Alles,
-            _ => false,
-        }
-    }
-}
-
-pub fn lauf(ordner: &Path, stufe: Stufe) {
-    let offen = Arbeitsordner::oeffnen(ordner, stufe);
+pub fn lauf(ordner: &Path, verlassen: bool) {
+    let offen = Arbeitsordner::oeffnen(ordner, verlassen);
     mcp::bedienen(|methode, parameter| {
         Ok(match methode {
             "initialize" => {
                 mcp::begruessung(parameter, "arbeitsordner", "Files on the user's PC. Relative paths start at the working folder.")
             }
             "ping" => json!({}),
-            "tools/list" => json!({"tools": werkzeuge(ordner, stufe)}),
+            "tools/list" => json!({"tools": werkzeuge(ordner, verlassen)}),
             "tools/call" => {
                 let ergebnis = offen.as_ref().map_err(Clone::clone);
                 let ergebnis = ergebnis.and_then(|o| o.aufrufen(felder::text(parameter, "name"), &parameter["arguments"]));
@@ -70,17 +41,20 @@ pub fn lauf(ordner: &Path, stufe: Stufe) {
     });
 }
 
-/// Nur die erlaubten; der Ordner steht dabei, damit das Modell ihn kennt und nennen kann
-fn werkzeuge(ordner: &Path, stufe: Stufe) -> Vec<Value> {
-    let grenze = if stufe == Stufe::Ordner { "Nothing outside is reachable." } else { "Full paths work too." };
+/// Der Ordner steht bei jedem dabei, damit das Modell ihn kennt und nennen kann
+fn werkzeuge(ordner: &Path, verlassen: bool) -> Value {
+    let grenze = if verlassen { "Full paths work too." } else { "Nothing outside is reachable." };
     let wo = format!("The working folder is {}; relative paths start there. {grenze}", ordner.display());
     let mut alle = alle_werkzeuge();
-    let alle = alle.as_array_mut().map(std::mem::take).unwrap_or_default();
-    let mut erlaubte: Vec<Value> = alle.into_iter().filter(|w| stufe.erlaubt(felder::text(w, "name"))).collect();
-    for w in &mut erlaubte {
+    if let Some(liste) = alle.as_array_mut().filter(|_| verlassen) {
+        let befehl = json!({"type": "string", "description": "PowerShell command"});
+        liste.push(json!({"name": "run_command", "description": "Run a PowerShell command in the working folder and return its output.",
+            "inputSchema": {"type": "object", "properties": {"command": befehl}, "required": ["command"]}}));
+    }
+    for w in alle.as_array_mut().into_iter().flatten() {
         w["description"] = format!("{} {wo}", felder::text(w, "description")).into();
     }
-    erlaubte
+    alle
 }
 
 fn alle_werkzeuge() -> Value {
@@ -99,8 +73,6 @@ fn alle_werkzeuge() -> Value {
         {"name": "edit_file", "description": "Replace one passage of a text file. old_text must occur exactly once.",
          "inputSchema": {"type": "object", "properties": {"path": pfad, "old_text": text("Exact text to replace"), "new_text": text("New text")},
             "required": ["path", "old_text", "new_text"]}},
-        {"name": "run_command", "description": "Run a PowerShell command in the working folder and return its output.",
-         "inputSchema": {"type": "object", "properties": {"command": text("PowerShell command")}, "required": ["command"]}},
     ])
 }
 
@@ -109,19 +81,20 @@ struct Arbeitsordner {
     wurzel: PathBuf,
     /// so, wie er angegeben wurde; kann anders heissen (Kurzname wie RUNNER~1, Verknuepfung)
     angegeben: PathBuf,
-    stufe: Stufe,
+    /// ausdruecklich erlaubt: ueberall lesen und schreiben, dazu Befehle
+    verlassen: bool,
 }
 
 impl Arbeitsordner {
-    fn oeffnen(ordner: &Path, stufe: Stufe) -> Result<Self, String> {
+    fn oeffnen(ordner: &Path, verlassen: bool) -> Result<Self, String> {
         std::fs::create_dir_all(ordner).map_err(|e| e.to_string())?;
         let angegeben = std::path::absolute(ordner).map_err(|e| e.to_string())?;
-        Ok(Arbeitsordner { wurzel: ordner.canonicalize().map_err(|e| e.to_string())?, angegeben, stufe })
+        Ok(Arbeitsordner { wurzel: ordner.canonicalize().map_err(|e| e.to_string())?, angegeben, verlassen })
     }
 
     /// Der einzige Weg von einer Angabe des Modells zu einer Datei
     fn pfad(&self, angabe: &str) -> Result<PathBuf, String> {
-        if self.stufe != Stufe::Ordner {
+        if self.verlassen {
             return Ok(self.angegeben.join(angabe.trim())); // ein ganzer Pfad ersetzt den Ordner
         }
         let verboten = || format!("Not allowed: {angabe} is outside the working folder.");
@@ -152,9 +125,6 @@ impl Arbeitsordner {
     fn aufrufen(&self, name: &str, a: &Value) -> Result<String, String> {
         let angabe = |feld: &str| a.get(feld).and_then(Value::as_str).ok_or(format!("Missing argument: {feld}"));
         let lesen = |pfad: &Path| std::fs::read_to_string(pfad).map_err(|e| format!("Cannot read the file: {e}"));
-        if !self.stufe.erlaubt(name) {
-            return Err(format!("Unknown tool: {name}"));
-        }
         match name {
             "list_files" => {
                 let dateien = self.dateien(&self.pfad(felder::text(a, "path"))?);
@@ -171,7 +141,7 @@ impl Arbeitsordner {
                     n => Err(format!("old_text must occur exactly once, found {n} times. Nothing was changed.")),
                 }
             }
-            "run_command" => self.befehl(angabe("command")?),
+            "run_command" if self.verlassen => self.befehl(angabe("command")?),
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
@@ -272,7 +242,7 @@ mod tests {
         std::fs::write(basis.join("geheim.txt"), "geheim").unwrap();
         // gleicher Anfang, anderer Ordner
         std::fs::create_dir_all(basis.join("arbeit2")).unwrap();
-        let o = Arbeitsordner::oeffnen(&basis.join("arbeit"), Stufe::Ordner).unwrap();
+        let o = Arbeitsordner::oeffnen(&basis.join("arbeit"), false).unwrap();
         let ruf = |name: &str, a: Value| o.aufrufen(name, &a);
 
         ruf("write_file", json!({"path": "a/b.txt", "content": "eins zwei"})).unwrap();
@@ -315,19 +285,16 @@ mod tests {
         assert_eq!(std::fs::read_dir(basis.join("nebenan")).unwrap().count(), 0);
         std::fs::remove_dir(basis.join("arbeit").join("bruecke")).unwrap(); // nur die Verknuepfung
         assert!(ruf("run_command", json!({"command": "echo x"})).is_err());
+        assert!(!werkzeuge(&basis, false).to_string().contains("run_command"));
 
-        // ueberall lesen: auch draussen, aber nirgends schreiben
-        let o = Arbeitsordner::oeffnen(&basis.join("arbeit"), Stufe::Lesen).unwrap();
+        // mit dem Haken: ueberall lesen, Befehle laufen im Arbeitsordner, einfache Namen landen dort
+        let o = Arbeitsordner::oeffnen(&basis.join("arbeit"), true).unwrap();
         assert_eq!(o.aufrufen("read_file", &json!({"path": geheim})).unwrap(), "geheim");
-        assert_eq!(o.aufrufen("read_file", &json!({"path": "a/b.txt"})).unwrap(), "eins drei");
-        assert!(o.aufrufen("write_file", &json!({"path": "a/b.txt", "content": ""})).is_err());
-
-        // alles: Befehle laufen im Arbeitsordner, einfache Namen landen dort
-        let o = Arbeitsordner::oeffnen(&basis.join("arbeit"), Stufe::Alles).unwrap();
         let aus = o.aufrufen("run_command", &json!({"command": "Set-Content neu.txt 'ä'; (Get-Location).Path; exit 3"})).unwrap();
         assert!(aus.contains("arbeit") && aus.ends_with("[exit code 3]"), "{aus}");
         assert!(o.aufrufen("write_file", &json!({"path": "c.txt", "content": "x"})).unwrap().contains(r"arbeit\c.txt"));
         assert_eq!(o.aufrufen("list_files", &json!({})).unwrap(), "a/b.txt\nc.txt\nneu.txt");
+
         std::fs::remove_dir_all(&basis).unwrap();
     }
 }

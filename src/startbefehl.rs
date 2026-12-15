@@ -1,7 +1,7 @@
 //! Der Aufruf von llama-server aus Modell, Profil und Speicherplan.
 
 use crate::analyse::Analyse;
-use crate::arbeitsordner::{BEFEHL_SEKUNDEN, Stufe};
+use crate::arbeitsordner::{BEFEHL_SEKUNDEN, VERLASSEN};
 use crate::argumente;
 use crate::konfig::{self, Einstellungen, Modell, Profil};
 use crate::plan::{Modus, Plan};
@@ -16,10 +16,11 @@ fn mcp_server(e: &Einstellungen) -> Option<String> {
     if e.websuche {
         server.insert("exa".into(), json!({"command": exe, "args": ["--websuche"], "timeout_ms": 45_000}));
     }
-    if Stufe::aus(&e.dateien).is_some() {
-        let argumente = json!(["--arbeitsordner", konfig::arbeitsordner(e), e.dateien]);
+    if e.agent {
+        let mut argumente = vec!["--arbeitsordner".to_string(), konfig::arbeitsordner(e).display().to_string()];
+        argumente.extend(e.agent_verlassen.then(|| VERLASSEN.to_string()));
         let ms = (BEFEHL_SEKUNDEN + 10) * 1000;
-        server.insert("pc".into(), json!({"command": exe, "args": argumente, "timeout_ms": ms}));
+        server.insert("agent".into(), json!({"command": exe, "args": argumente, "timeout_ms": ms}));
     }
     (!server.is_empty()).then(|| json!({"mcpServers": server}).to_string())
 }
@@ -105,16 +106,15 @@ mod tests {
         assert!(t.contains("--mmproj b.gguf --no-mmproj-offload --temp 0.8 --top-p 0.95"), "{t}");
         assert!(t.ends_with(r#"--seed -1 -n -1 --x "a b""#), "{t}");
 
-        let werkzeuge = |dateien: &str| {
-            let e = Einstellungen { dateien: dateien.into(), websuche: true, ..Default::default() };
-            bauen(&modell, &a, &p, &Plan::default(), &e)
-        };
-        for stufe in ["ordner", "lesen", "alles"] {
-            let w = werkzeuge(stufe).join(" ");
-            assert!(w.contains("--arbeitsordner") && w.contains(&format!("\"{stufe}\"")) && !w.contains("--tools"), "{w}");
-        }
-        assert!(!werkzeuge("unsinn").join(" ").contains("--arbeitsordner"));
-        let mit_suche = werkzeuge("aus");
+        let werkzeuge = |agent| bauen(&modell, &a, &p, &Plan::default(), &Einstellungen { agent, websuche: true, ..Default::default() });
+        let mit_agent = werkzeuge(true).join(" ");
+        assert!(mit_agent.contains("--arbeitsordner") && !mit_agent.contains("--tools"), "{mit_agent}");
+        assert!(!mit_agent.contains(VERLASSEN), "ohne den eigenen Haken bleibt er im Ordner");
+        let nur_haken = Einstellungen { agent_verlassen: true, ..Default::default() };
+        assert!(!bauen(&modell, &a, &p, &Plan::default(), &nur_haken).join(" ").contains("--arbeitsordner"));
+        let beides = Einstellungen { agent: true, ..nur_haken };
+        assert!(bauen(&modell, &a, &p, &Plan::default(), &beides).join(" ").contains(VERLASSEN));
+        let mit_suche = werkzeuge(false);
         let i = mit_suche.iter().position(|t| t == "--mcp-servers-json").unwrap();
         let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();
         assert_eq!(server["mcpServers"]["exa"]["args"][0], "--websuche");

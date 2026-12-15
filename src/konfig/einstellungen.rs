@@ -21,8 +21,10 @@ pub struct Einstellungen {
     pub entladen_nach_min: u32,
     /// llama-server mit Websuche starten; die Suchanfragen gehen an Exa
     pub websuche: bool,
-    /// Was der Chat mit Dateien auf diesem PC darf: aus | ordner (lesen und schreiben, nur im Arbeitsordner) | lesen | alles (auch schreiben und Befehle ausfuehren)
-    pub dateien: String,
+    /// Der Chat darf im Arbeitsordner lesen und schreiben, sonst nirgends
+    pub agent: bool,
+    /// eigener Haken: der Agent darf den Arbeitsordner verlassen und Befehle ausfuehren
+    pub agent_verlassen: bool,
     /// leer = `arbeitsordner` neben der exe
     pub arbeitsordner: String,
     /// LiteLLM mit der Steuerung starten
@@ -48,7 +50,8 @@ impl Default for Einstellungen {
             auto_wechsel: true,
             entladen_nach_min: 30,
             websuche: false,
-            dateien: "aus".into(),
+            agent: false,
+            agent_verlassen: false,
             arbeitsordner: String::new(),
             litellm: true,
             litellm_port: 4000,

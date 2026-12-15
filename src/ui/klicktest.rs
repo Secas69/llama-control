@@ -184,12 +184,17 @@ fn einstellungen(p: &mut Probe) {
     p.klick("Websuche im Chat");
     assert!(konfig::einstellungen_laden().websuche);
     assert!(!p.sichtbar("Arbeitsordner"));
-    p.klick("Nur Arbeitsordner");
-    assert_eq!(konfig::einstellungen_laden().dateien, "ordner");
-    assert!(p.sichtbar("Der Agent verlässt diesen Ordner nicht. Er liest und schreibt nur dort."));
-    p.klick("Überall lesen");
-    assert_eq!(konfig::einstellungen_laden().dateien, "lesen");
+    p.klick("Agent-Modus");
+    assert!(konfig::einstellungen_laden().agent);
+    assert!(p.sichtbar("Arbeitsordner"));
     assert!(p.sichtbar("Mit der Websuche zusammen könnten Inhalte gelesener Dateien nach außen gelangen."));
+    assert!(!konfig::einstellungen_laden().agent_verlassen, "nur mit eigenem Haken");
+    p.klick("Darf den Arbeitsordner verlassen und Befehle ausführen");
+    assert!(konfig::einstellungen_laden().agent_verlassen);
+    p.klick("Agent-Modus");
+    p.klick("Agent-Modus");
+    let e = konfig::einstellungen_laden();
+    assert!(e.agent && !e.agent_verlassen, "nach dem Ausschalten muss der Haken neu gesetzt werden");
     p.klick("Bei Anfragen laden");
     assert!(!konfig::einstellungen_laden().auto_wechsel);
 }

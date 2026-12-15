@@ -21,7 +21,8 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
   OpenCode see local models, cloud providers and image models in one list. Everything is set up with forms, not config files.
 - **Shows what you use.** Requests and tokens per day and model. Only numbers are stored, never your conversations.
 - **Starter models.** No model yet? Download MiniCPM5 1B (0.7 GB) or 2B (1.6 GB) with one click.
-- **Optional agent mode in the chat.** Off by default. Confine it to one working folder, or allow read-only or full access. The chat asks before each call.
+- **Optional agent mode in the chat.** The model can read and write files in one working folder. Leaving it or running commands
+  needs a second, explicit checkbox. Off by default, and the chat asks before each call.
 - **Optional web search in the chat.** One switch adds Exa search to the browser chat, no account or setup needed. Off by default,
   because search queries leave your PC.
 - **Generates images** through ComfyUI. The language model is unloaded first and ComfyUI is started when needed.
