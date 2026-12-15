@@ -273,7 +273,7 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
             schritte: &[
                 "ComfyUI installieren, starten und „Im Browser öffnen“ anklicken.",
                 "Ein Bildmodell herunterladen, zum Beispiel über die Vorlagen in ComfyUI. Es zeigt dort an, welche Dateien fehlen und wohin sie gehören.",
-                "Unter „Bildmodelle“ die Dateien auswählen, damit auch andere Programme Bilder anfordern können.",
+                "Im Browser wählst du das Modell in ComfyUI selbst. Nur wenn auch OpenCode Bilder anfordern soll, trägst du es unter „Für andere Programme“ ein.",
             ],
         },
     ),

@@ -282,7 +282,7 @@ fn comfy_formulare(p: &mut Probe) {
     p.speichern();
     assert_eq!(einstellungen().comfy_argumente, comfy::argumente_vorgabe());
 
-    p.klick("Bildmodelle");
+    p.klick("Für andere Programme");
     p.klick("Bildmodell hinzufügen");
     p.klick_liste("keins", r"unter\stil.safetensors");
     p.speichern();

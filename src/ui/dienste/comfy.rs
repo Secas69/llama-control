@@ -51,7 +51,7 @@ pub struct ComfyUi {
     erreichbar: Arc<Mutex<Erreichbar>>,
     /// dorthin wuerde ComfyUI installiert
     ziel: PathBuf,
-    /// Auswahl fuer den Reiter „Bildmodelle“; None = beim naechsten Mal suchen
+    /// Auswahl fuer den Reiter „Für andere Programme“; None = beim naechsten Mal suchen
     pub(super) dateien: Option<comfy::Modelldateien>,
 }
 

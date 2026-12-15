@@ -96,7 +96,7 @@ pub fn installieren(ziel: &Path, v: &Vorgang) -> Ergebnis {
     pakete::siebenz_entpacken(&archiv, ziel, v).map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
     let _ = std::fs::remove_file(archiv);
     uebernehmen(ziel)?;
-    Ok(format!("ComfyUI {} ist installiert. Es fehlen noch die Bildmodelle, siehe Reiter „Bildmodelle“.", f.version))
+    Ok(format!("ComfyUI {} ist installiert. Es fehlen noch die Bildmodelle, Vorlagen dafür gibt es in ComfyUI selbst.", f.version))
 }
 
 /// Aktualisieren mit dem Updater, den ComfyUI mitbringt (stabile Fassung, legt einen Sicherungszweig an)

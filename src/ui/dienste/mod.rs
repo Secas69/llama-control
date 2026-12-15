@@ -66,7 +66,7 @@ impl Reiter {
             Reiter::Modelle => "Modelle",
             Reiter::Verbrauch => "Verbrauch",
             Reiter::Anbieter => "Anbieter",
-            Reiter::Bildmodelle => "Bildmodelle",
+            Reiter::Bildmodelle => "Für andere Programme",
             Reiter::Startoptionen => "Startoptionen",
             Reiter::Protokoll => "Protokoll",
         }
