@@ -389,6 +389,11 @@ pub fn profil_zuletzt(modell: &Modell) -> Profil {
     profil_laden(modell, name.as_deref().unwrap_or(STANDARD))
 }
 
+/// Kontext, mit dem eine Anfrage das Modell startet: der aus dem zuletzt benutzten Profil
+pub fn kontext_beim_start(modell: &Modell) -> u32 {
+    profil_zuletzt(modell).kontext
+}
+
 pub fn profil_speichern(modell: &Modell, profil: &Profil) -> Result<(), String> {
     json_speichern(&profil_pfad(&modell.id, &profil.name), profil)
 }

@@ -172,8 +172,12 @@ impl App {
                 if knopf(ui, true, None, "Speichern").clicked() {
                     match konfig::profil_speichern(modell, &self.profil) {
                         Ok(()) => {
+                            let kontext_neu = self.profil.kontext != self.profil_gespeichert.kontext;
                             self.profil_gespeichert = self.profil.clone();
                             self.melden(format!("Profil „{}“ gespeichert.", self.profil.name));
+                            if kontext_neu {
+                                self.kontext_weitergeben();
+                            }
                         }
                         Err(e) => self.melden(format!("Speichern fehlgeschlagen: {e}")),
                     }
@@ -214,9 +218,19 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
                 hinweis(ui, text);
             });
         };
-        teil(ui, "GPU", format!("braucht {} GB, frei sind {} GB", system::gb(plan.gpu_bedarf()), system::gb(plan.gpu_frei)));
+        teil(
+            ui,
+            "GPU",
+            format!(
+                "braucht {} GB, frei sind {} von {:.0} GB",
+                system::gb(plan.gpu_bedarf()),
+                system::gb(plan.gpu_frei),
+                plan.gpu_gesamt / 1024.0
+            ),
+        );
         stapel(ui, &plan.gpu, plan.gpu_gesamt, plan.gpu_frei);
         legende(ui, &plan.gpu);
+        kontext_hinweis(ui, plan);
         if !plan.ram.is_empty() {
             teil(ui, "RAM", format!("braucht {} GB, frei sind {} GB", system::gb(plan.ram_bedarf()), system::gb(plan.ram_frei)));
             stapel(ui, &plan.ram, plan.ram_gesamt, plan.ram_frei);
@@ -246,6 +260,24 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
             ),
         );
     });
+}
+
+/// Wie viel Kontext zurzeit ganz auf die GPU passt, und was sonst fehlt
+fn kontext_hinweis(ui: &mut egui::Ui, plan: &Plan) {
+    let fremd = plan.gpu_gesamt - plan.gpu_frei;
+    let text = if plan.kontext_gpu >= 2048 {
+        format!("Ganz auf die GPU passen zurzeit bis zu {}K Kontext.", plan.kontext_gpu / 1024)
+    } else {
+        format!("Ganz auf die GPU passt das Modell zurzeit mit keinem Kontext, dafür fehlen {} GB.", system::gb(plan.fehlt_gpu))
+    };
+    hinweis(ui, text);
+    if plan.modus == "cache" && plan.fehlt_gpu > 0.0 {
+        hinweis(ui, "Deshalb füllt der Experten-Cache den freien Platz auf. Mehr Kontext macht ihn kleiner, der Bedarf bleibt gleich.");
+    }
+    // Windows selbst braucht ein bis zwei GB; darueber ist es meist ein Spiel
+    if fremd > 3.0 * 1024.0 {
+        meldung(ui, Ton::Warnung, format!("Andere Programme belegen gerade {} GB Grafikspeicher.", system::gb(fremd)));
+    }
 }
 
 fn s(x: &str) -> String {

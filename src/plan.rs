@@ -157,7 +157,10 @@ pub struct Messung {
     pub kontext: u32,
     pub kv: String,
     pub ubatch: i32,
+    /// KV-Cache; bei alten Messungen (ohne rs_mib) samt Zustandspuffer
     pub kv_mib: f64,
+    /// Zustandspuffer der rekurrenten Schichten (RS): haengt nicht von der Kontextlaenge ab
+    pub rs_mib: Option<f64>,
     pub rechen_mib: f64,
     pub gpu_modell_mib: f64,
     pub gpu_gesamt_mib: f64,
@@ -165,13 +168,25 @@ pub struct Messung {
 }
 
 impl Messung {
-    /// KiB je Token (q8_0) fuer die globalen Schichten; der feste Fensteranteil wird abgezogen
-    pub fn kv_kib_q8(&self, a: &Analyse) -> Option<f64> {
+    /// (KiB je Token bei q8_0, fester Anteil in MiB) fuer die globalen Schichten; der Fensteranteil ist abgezogen
+    pub fn kv_anteile(&self, a: &Analyse) -> Option<(f64, f64)> {
         if self.kontext == 0 || self.kv_mib <= 0.0 {
             return None;
         }
-        let fest = swa_mib(a, self.kontext, self.ubatch) * kv_faktor(&self.kv);
-        Some(((self.kv_mib - fest).max(0.0)) * 1024.0 / self.kontext as f64 / kv_faktor(&self.kv))
+        let faktor = kv_faktor(&self.kv);
+        let kontext = self.kontext as f64;
+        let kv = (self.kv_mib - swa_mib(a, self.kontext, self.ubatch) * faktor).max(0.0);
+        let (kv, fest) = match self.rs_mib {
+            Some(rs) => (kv, rs),
+            // Alte Messung eines Modells mit rekurrenten Schichten: was ueber die Schaetzung aus dem GGUF
+            // hinausgeht, ist deren Zustandspuffer
+            None if a.attn_schichten < a.schichten && a.kv_kib_q8_geschaetzt > 0.0 => {
+                let geschaetzt = a.kv_kib_q8_geschaetzt * faktor * kontext / 1024.0;
+                (kv.min(geschaetzt), (kv - geschaetzt).max(0.0))
+            }
+            None => (kv, 0.0),
+        };
+        Some((kv * 1024.0 / kontext / faktor, fest))
     }
 }
 
@@ -194,21 +209,31 @@ pub fn messung_speichern(modell_id: &str, m: Messung) {
     let _ = konfig::json_speichern(&konfig::daten_pfad("messwerte.json"), &alle);
 }
 
-/// Puffergroessen aus dem Startprotokoll (MiB je Art, nur GPU)
-pub fn protokoll_auswerten(text: &str) -> Option<(f64, f64, f64)> {
+/// Puffergroessen in MiB, nur GPU
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Puffer {
+    pub modell: f64,
+    pub kv: f64,
+    pub rs: f64,
+    pub rechen: f64,
+}
+
+/// Puffergroessen aus dem Startprotokoll
+pub fn protokoll_auswerten(text: &str) -> Option<Puffer> {
     let re = regex::Regex::new(r"(?i)(CUDA\d+)[^\n]*?\b(model|KV|compute|RS)\b[^\n]*?buffer size\s*=\s*([\d.]+)\s*MiB").ok()?;
-    let (mut modell, mut kv, mut rechen) = (0.0, 0.0, 0.0);
+    let mut p = Puffer::default();
     let mut treffer = false;
     for c in re.captures_iter(text) {
         let wert: f64 = c[3].parse().unwrap_or(0.0);
         treffer = true;
         match c[2].to_lowercase().as_str() {
-            "model" => modell += wert,
-            "kv" | "rs" => kv += wert,
-            _ => rechen += wert,
+            "model" => p.modell += wert,
+            "kv" => p.kv += wert,
+            "rs" => p.rs += wert,
+            _ => p.rechen += wert,
         }
     }
-    treffer.then_some((modell, kv, rechen))
+    treffer.then_some(p)
 }
 
 // ---------------------------------------------------------------- Engram
@@ -350,6 +375,10 @@ pub struct Plan {
     pub kv_kib: f64,
     pub kv_quelle: &'static str,
     pub rechen_quelle: &'static str,
+    /// laengster Kontext, mit dem das Modell zurzeit ganz auf die GPU passt; 0 = gar nicht
+    pub kontext_gpu: u32,
+    /// was dafuer beim gewuenschten Kontext fehlt (MiB)
+    pub fehlt_gpu: f64,
     pub hinweise: Vec<String>,
 }
 
@@ -404,16 +433,17 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassun
     let mut plan =
         Plan { gpu_frei: u.gpu_frei, gpu_gesamt: u.gpu_gesamt, ram_frei: u.ram_frei, ram_gesamt: u.ram_gesamt, ..Plan::default() };
     // KV je Token: Messung > Eintrag in modelle.json > Schaetzung aus dem GGUF
-    let (kib_q8, quelle) = if let Some(k) = messung.and_then(|m| m.kv_kib_q8(a)) {
+    let ((kib_q8, kv_fest), quelle) = if let Some(k) = messung.and_then(|m| m.kv_anteile(a)) {
         (k, "gemessen")
     } else if let Some(k) = modell.kv_kib_je_token {
-        (k, "modelle.json")
+        ((k, 0.0), "modelle.json")
     } else {
-        (a.kv_kib_q8_geschaetzt, "geschätzt")
+        ((a.kv_kib_q8_geschaetzt, 0.0), "geschätzt")
     };
     plan.kv_kib = kib_q8 * kv_faktor(&p.kv);
     plan.kv_quelle = quelle;
-    let kv = p.kontext as f64 * plan.kv_kib / 1024.0 + swa_mib(a, p.kontext, p.parameter.ubatch) * kv_faktor(&p.kv);
+    let kv_kontext = p.kontext as f64 * plan.kv_kib / 1024.0;
+    let kv = kv_kontext + kv_fest + swa_mib(a, p.kontext, p.parameter.ubatch) * kv_faktor(&p.kv);
     let ub = p.parameter.ubatch.max(64) as f64;
     let rechen = match messung {
         Some(m) if m.rechen_mib > 0.0 && m.ubatch > 0 => {
@@ -446,6 +476,13 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassun
         plan.rechen_quelle = "aus Gesamtmessung";
     }
     let voll = a.gewichte_mib() + kv + rechen + reserve;
+    plan.fehlt_gpu = (voll - u.gpu_frei).max(0.0);
+    // wie viel Kontext ganz auf die GPU passt, wenn alles andere bleibt (der Bildteil darf auf die CPU)
+    if plan.kv_kib > 0.0 {
+        let token = (u.gpu_frei - (voll - kv_kontext)) * 1024.0 / plan.kv_kib;
+        let grenze = if a.kontext_max > 0 { a.kontext_max } else { u32::MAX };
+        plan.kontext_gpu = ((token.max(0.0) as u64).min(grenze as u64) / 1024 * 1024) as u32;
+    }
     let modus = match p.modus.as_str() {
         "gpu" => "gpu",
         "cache" if a.ist_moe() => "cache",
@@ -488,7 +525,7 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassun
         if cache < 2000.0 {
             plan.hinweise.push(format!(
                 "Nur {} GB Grafikspeicher frei: der Experten-Cache wird sehr klein, das Modell wird langsam.",
-                crate::system::gb(u.gpu_frei)
+                system::gb(u.gpu_frei)
             ));
             cache = 2000.0;
         }
@@ -496,6 +533,13 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassun
         plan.gpu.push((Teil::Dicht, a.dicht_mib));
         plan.gpu.push((Teil::Cache, plan.cache_mib));
         plan.ram.push((Teil::Experten, a.experten_mib));
+        if a.experten_mib > u.ram_frei {
+            plan.hinweise.push(format!(
+                "Die Experten ({} GB) passen nicht in den freien RAM ({} GB) und werden teils von der SSD nachgelesen. Das wird langsam.",
+                system::gb(a.experten_mib),
+                system::gb(u.ram_frei)
+            ));
+        }
     }
     plan.gpu.push((Teil::Kv, kv));
     plan.gpu.push((Teil::Rechen, rechen));
@@ -600,4 +644,69 @@ pub fn befehl_text(server: &Path, args: &[String]) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// wie Qwen4: 11 von 41 Schichten mit KV-Cache, MoE
+    fn analyse() -> Analyse {
+        Analyse {
+            dicht_mib: 2_300.0,
+            experten_mib: 17_200.0,
+            attn_schichten: 11,
+            schichten: 41,
+            kv_kib_q8_geschaetzt: 11.7,
+            kontext_max: 1_048_576,
+            ..Default::default()
+        }
+    }
+
+    fn rechnen(kontext: u32, gpu_frei: f64, m: &Messung) -> Plan {
+        let u = Umgebung { gpu_frei, gpu_gesamt: 24_576.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0 };
+        let p = Profil { kontext, ..Default::default() };
+        planen(&Modell::default(), &analyse(), &p, &[], Some(m), &u)
+    }
+
+    fn kv(p: &Plan) -> f64 {
+        p.gpu.iter().find(|t| t.0 == Teil::Kv).unwrap().1
+    }
+
+    fn alt() -> Messung {
+        Messung { kontext: 65_536, kv: "q8_0".into(), ubatch: 2048, kv_mib: 913.0, rechen_mib: 675.0, ..Default::default() }
+    }
+
+    #[test]
+    fn fester_puffer_waechst_nicht_mit_dem_kontext() {
+        let neu = Messung { kv_mib: 749.0, rs_mib: Some(164.0), ..alt() };
+        for m in [alt(), neu] {
+            // beim gemessenen Kontext kommt genau die Messung heraus
+            assert!((kv(&rechnen(65_536, 24_000.0, &m)) - 913.0).abs() < 1.0);
+            // viermal so viel Kontext: nur der KV-Cache vervierfacht sich
+            assert!((kv(&rechnen(262_144, 24_500.0, &m)) - (4.0 * 749.0 + 164.0)).abs() < 5.0);
+            assert!((kv(&rechnen(8_192, 24_000.0, &m)) - (749.0 / 8.0 + 164.0)).abs() < 5.0);
+        }
+    }
+
+    #[test]
+    fn genannter_kontext_passt_wirklich_ganz_auf_die_gpu() {
+        for frei in [21_500.0, 22_500.0, 23_500.0] {
+            let k = rechnen(65_536, frei, &alt()).kontext_gpu;
+            assert!(k >= 2048, "{frei}: {k}");
+            assert_eq!(rechnen(k, frei, &alt()).modus, "gpu", "{k} muss passen");
+            assert_eq!(rechnen(k + 2048, frei, &alt()).modus, "cache", "{k} + 2048 darf nicht mehr passen");
+        }
+        let p = rechnen(65_536, 18_000.0, &alt());
+        assert_eq!((p.modus.as_str(), p.kontext_gpu), ("cache", 0));
+        assert!(p.fehlt_gpu > 2_500.0);
+    }
+
+    #[test]
+    fn protokoll_trennt_kv_und_zustand() {
+        let t = "load_tensors: CUDA0 model buffer size = 19000.00 MiB\nx: CUDA0 KV buffer size = 748.00 MiB\n\
+                 y: CUDA0 RS buffer size = 164.00 MiB\nz: CUDA0 compute buffer size = 674.50 MiB\nCPU KV buffer size = 9.00 MiB";
+        assert_eq!(protokoll_auswerten(t), Some(Puffer { modell: 19000.0, kv: 748.0, rs: 164.0, rechen: 674.5 }));
+        assert_eq!(protokoll_auswerten("nichts"), None);
+    }
 }

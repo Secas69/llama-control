@@ -187,7 +187,7 @@ fn plan_json(m: &Modell, p: &Profil) -> Result<Value, String> {
         "experten_cache_mib": pl.cache_mib, "mtp": pl.mtp_an,
         "bildteil": if !pl.bild_an { "aus" } else if pl.bild_gpu { "gpu" } else { "cpu" },
         "engram": pl.engram.as_ref().map(|f| json!({"typ": f.typ, "datei": f.pfad, "gib": f.mib / 1024.0})),
-        "kv_kib_je_token": pl.kv_kib, "kv_quelle": pl.kv_quelle,
+        "kontext_ganz_auf_gpu_bis": pl.kontext_gpu, "kv_kib_je_token": pl.kv_kib, "kv_quelle": pl.kv_quelle,
         "hinweise": pl.hinweise,
         "befehl": plan::befehl_text(&server, &plan::argumente(m, &a, p, &pl)),
         "hinweis_status": "Laeuft dieses Modell gerade, zaehlt sein Speicher als belegt; dann zeigt der Plan zu wenig frei.",

@@ -102,7 +102,7 @@ fn behandeln(
                         "name": m.anzeige(),
                         "geladen": geladen,
                         "bereit": geladen && zustand.bereit,
-                        "kontext": m.kontext,
+                        "kontext": konfig::kontext_beim_start(m),
                         "datei": m.datei,
                         "beschreibung": m.beschreibung,
                     })

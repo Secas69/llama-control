@@ -445,7 +445,8 @@ fn lokales_modell(ui: &mut egui::Ui, m: &mut konfig::Modell) -> bool {
         m.litellm_name = Some(name);
         geaendert = true;
     }
-    ui.label(format!("{}K", m.kontext / 1024));
+    ui.label(format!("{}K", konfig::kontext_beim_start(m) / 1024))
+        .on_hover_text("aus dem zuletzt benutzten Profil, zu ändern im Reiter „Modelle“ ganz oben");
     let gguf = weiche::faehigkeiten_gguf(&m.id).unwrap_or_default();
     for (feld, erkannt) in [(&mut m.werkzeuge, gguf.werkzeuge), (&mut m.denken, gguf.denken)] {
         if let Some(w) = haken(ui, feld.unwrap_or(erkannt), feld.is_some()) {

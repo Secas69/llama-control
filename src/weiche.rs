@@ -173,13 +173,14 @@ fn modellliste() -> Value {
         .filter(|m| std::path::Path::new(&m.datei).exists())
         .map(|m| {
             let f = faehigkeiten(m);
+            let kontext = konfig::kontext_beim_start(m);
             json!({
                 "id": m.id,
                 "object": "model",
                 "owned_by": "llama-control",
                 "name": m.anzeige(),
-                "context_length": m.kontext,
-                "max_model_len": m.kontext,
+                "context_length": kontext,
+                "max_model_len": kontext,
                 "capabilities": {
                     "tools": f.werkzeuge,
                     "reasoning": f.denken,

@@ -232,11 +232,12 @@ pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
             continue;
         }
         let f = weiche::faehigkeiten(&m);
+        let kontext = konfig::kontext_beim_start(&m);
         liste.push(json!({
             "model_name": name_lokal(&m),
             "litellm_params": {"model": format!("hosted_vllm/{}", m.id), "api_base": weiche, "api_key": "lokal",
                                 "timeout": 1800, "stream_timeout": 1800},
-            "model_info": {"mode": "chat", "max_input_tokens": m.kontext, "max_output_tokens": 8192,
+            "model_info": {"mode": "chat", "max_input_tokens": kontext, "max_output_tokens": (kontext / 4).min(8192),
                            "supports_function_calling": f.werkzeuge, "supports_tool_choice": f.werkzeuge,
                            "supports_vision": m.mmproj.is_some(), "supports_reasoning": f.denken,
                            "input_cost_per_token": 0, "output_cost_per_token": 0,

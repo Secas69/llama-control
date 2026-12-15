@@ -108,6 +108,8 @@ pub struct Kern {
     benutzt: Instant,
     zaehler: f64,
     gpu_basis: f64,
+    /// Grafikspeicher des Modells beim Bereitwerden. Waechst die Belegung spaeter, sind das andere Programme.
+    gpu_modell: Option<f64>,
     agent: ureq::Agent,
     weckruf: Box<dyn Fn() + Send>,
 }
@@ -130,6 +132,7 @@ pub fn starten(weckruf: Box<dyn Fn() + Send>) -> (Geteilt, Sender<Befehl>) {
         benutzt: Instant::now(),
         zaehler: 0.0,
         gpu_basis: 0.0,
+        gpu_modell: None,
         agent: netz::agent_lokal(Duration::from_millis(1200)),
         weckruf,
     };
@@ -414,8 +417,10 @@ impl Kern {
         let gpu = system::gpu();
         let (gg, gb, gf) = gpu.map_or((0.0, 0.0, 0.0), |g| (g.gesamt, g.belegt, g.frei));
         let modell_gpu = if laeuft {
-            (gb - self.gpu_basis).max(0.0)
+            let zuwachs = (gb - self.gpu_basis).max(0.0);
+            zuwachs.min(self.gpu_modell.unwrap_or(f64::MAX))
         } else {
+            self.gpu_modell = None;
             self.gpu_basis = gb;
             0.0
         };
@@ -444,9 +449,10 @@ impl Kern {
         if bereit && !self.gemessen {
             self.gemessen = true;
             self.benutzt = Instant::now();
+            self.gpu_modell = Some(modell_gpu + 300.0); // kleine Puffer kommen bei den ersten Anfragen dazu
             if let Some((id, profil)) = &self.aktiv {
                 if let Ok(t) = std::fs::read_to_string(log_pfad())
-                    && let Some((m, kv, rechen)) = plan::protokoll_auswerten(&t)
+                    && let Some(p) = plan::protokoll_auswerten(&t)
                 {
                     plan::messung_speichern(
                         id,
@@ -454,9 +460,10 @@ impl Kern {
                             kontext: profil.kontext,
                             kv: profil.kv.clone(),
                             ubatch: profil.parameter.ubatch,
-                            kv_mib: kv,
-                            rechen_mib: rechen,
-                            gpu_modell_mib: m,
+                            kv_mib: p.kv,
+                            rs_mib: Some(p.rs),
+                            rechen_mib: p.rechen,
+                            gpu_modell_mib: p.modell,
                             gpu_gesamt_mib: modell_gpu,
                             datum: system::datum_uhrzeit(),
                         },
@@ -464,9 +471,9 @@ impl Kern {
                     self.log(
                         format!(
                             "Gemessen: Gewichte {} GB, KV {} GB, Puffer {} GB, GPU gesamt ≈ {} GB",
-                            system::gb(m),
-                            system::gb(kv),
-                            system::gb(rechen),
+                            system::gb(p.modell),
+                            system::gb(p.kv + p.rs),
+                            system::gb(p.rechen),
                             system::gb(modell_gpu)
                         ),
                         Art::Info,

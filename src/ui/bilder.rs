@@ -38,7 +38,7 @@ const SCHRITTE: &[(&str, Ansicht, usize, bool, bool)] = &[
     ("11_litellm_modelle_hell", Ansicht::Dienst(Dienst::LiteLLM), 1, false, false),
 ];
 
-/// Beispielzustand statt des echten Kerns
+/// Beispielzustand statt des echten Kerns; mit Umgebungsvariable BILDER_SPIEL belegt ein Spiel 6 GB
 pub fn beispiel(laeuft: bool) -> Zustand {
     let mut z = Zustand {
         laeuft,
@@ -57,6 +57,11 @@ pub fn beispiel(laeuft: bool) -> Zustand {
         tok_prompt: if laeuft { 1_940.0 } else { 0.0 },
         ..Zustand::default()
     };
+    if std::env::var_os("BILDER_SPIEL").is_some() {
+        z.gpu_belegt += 4_500.0;
+        z.gpu_frei -= 4_500.0;
+        z.ram_frei = 7_800.0;
+    }
     if laeuft {
         z.modell_id = Some("qwen4".into());
         z.modell_name = Some("Qwen4 35B-A3B (IQ4_XS)".into());

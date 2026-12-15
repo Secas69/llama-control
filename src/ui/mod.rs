@@ -162,6 +162,12 @@ impl App {
         self.analyse_anfordern(&m);
     }
 
+    /// OpenCode erfaehrt den Kontext ueber LiteLLM; das startet nur neu, wenn sich dadurch etwas aendert
+    fn kontext_weitergeben(&self) {
+        let z = self.z.clone();
+        std::thread::spawn(move || litellm::aktualisieren(&z));
+    }
+
     /// Profil als „zuletzt benutzt“ merken (None = vergessen)
     fn profil_merken(&mut self, modell_id: &str, name: Option<String>) {
         self.einst = konfig::einstellungen_aendern(|e| {
@@ -170,6 +176,7 @@ impl App {
                 None => e.profil_je_modell.remove(modell_id),
             };
         });
+        self.kontext_weitergeben();
     }
 
     fn analyse_anfordern(&mut self, m: &Modell) {
