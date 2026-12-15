@@ -20,6 +20,8 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
 - **Combines local and cloud models.** It manages a local [LiteLLM](https://github.com/BerriAI/litellm) proxy, so tools such as
   OpenCode see local models, cloud providers and image models in one list. Everything is set up with forms, not config files.
 - **Shows what you use.** Requests and tokens per day and model. Only numbers are stored, never your conversations.
+- **Optional web search in the chat.** One switch adds Exa search to the browser chat, no account or setup needed. Off by default,
+  because search queries leave your PC.
 - **Generates images** through ComfyUI. The language model is unloaded first and ComfyUI is started when needed.
 - **Installs and updates llama.cpp, LiteLLM and ComfyUI** with one click.
 - **Can be controlled by AI agents** through a built-in MCP server.

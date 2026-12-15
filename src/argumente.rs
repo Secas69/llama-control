@@ -30,7 +30,10 @@ pub fn teilen(text: &str) -> Vec<String> {
 }
 
 pub fn text(argumente: &[String]) -> String {
-    let zitieren = |a: &String| if a.is_empty() || a.contains(char::is_whitespace) { format!("\"{a}\"") } else { a.clone() };
+    let noetig = |a: &str| a.is_empty() || a.contains(|c: char| c.is_whitespace() || c == '"');
+    // Anfuehrungszeichen im Wert (JSON) so, wie Windows-Programme sie lesen; davor stehende \ verdoppeln sich
+    let maskiert = |a: &str| a.replace("\\\"", "\\\\\"").replace('"', "\\\"");
+    let zitieren = |a: &String| if noetig(a) { format!("\"{}\"", maskiert(a)) } else { a.clone() };
     argumente.iter().map(zitieren).collect::<Vec<_>>().join(" ")
 }
 

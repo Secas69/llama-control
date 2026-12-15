@@ -238,7 +238,7 @@ fn plan_json(m: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Value {
         "engram": plan.engram.as_ref().map(|f| json!({"typ": f.typ, "datei": f.pfad, "gib": gib(f.mib)})),
         "kontext_ganz_auf_gpu_bis": plan.kontext_gpu, "kv_kib_je_token": plan.kv_kib, "kv_quelle": plan.kv_quelle,
         "hinweise": plan.hinweise,
-        "befehl": startbefehl::als_text(&server, &startbefehl::bauen(m, a, p, plan)),
+        "befehl": startbefehl::als_text(&server, &startbefehl::bauen(m, a, p, plan, konfig::einstellungen_laden().websuche)),
         "hinweis_status": "Laeuft dieses Modell gerade, zaehlt sein Speicher als belegt; dann zeigt der Plan zu wenig frei.",
     })
 }

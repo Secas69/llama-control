@@ -63,6 +63,8 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   Größe und KLD (Unsloth), dazu Dateien aus `"engram_dateien"` in `modelle.json`; Ablage SSD (`--lazy-mode on`) oder RAM (`off`). Externe Fassung über `--ple`.
 - **Messungen:** Nach jedem Start liest die Steuerung die Puffer aus `logs\start.log` (`-lv 4`) und den
   GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
+- **Websuche im Chat:** Der Schalter links gibt dem Chat im Browser die Suche von Exa, ohne Konto und ohne Einrichtung. Ab Werk
+  aus, denn die Suchanfragen verlassen den PC. llama-server startet dafür `LlamaControl.exe --websuche` als MCP-Server.
 - **Entladen bei Ruhe:** Kommt so lange keine Anfrage wie unter „Entladen nach“ eingestellt (Standard 30 Minuten), wird das
   Modell entladen. Gezählt werden auch Anfragen direkt an den llama-server (aus `/metrics`). Es betrifft nur Modelle, die
   diese Steuerung gestartet hat. ComfyUI gibt nach dem letzten Bild ebenso den Grafikspeicher frei.
@@ -172,6 +174,7 @@ miteinander: `Geteilt` ist der Zustand zum Lesen, `Steuerung` nimmt Befehle an.
 | `kern` | llama-server starten, stoppen, wechseln, beobachten; nach einer Ruhezeit entladen |
 | `weiche` | OpenAI-kompatibler Eingang 8098; wechselt zwischen Sprachmodell und Bild |
 | `api`, `mcp` | Steuer-API 8099; MCP-Server (stdio) |
+| `websuche` | MCP-Server für den Chat, reicht die Suche an Exa weiter |
 | `tray`, `fenster` | Symbol im Infobereich; Griff, mit dem andere Threads das Fenster zeigen oder wecken |
 | `llamacpp` | llama.cpp installieren und aktualisieren |
 | `litellm\` | `mod` Dienst und Schlüssel, `anbieter` Cloud-Modelle und Namen, `konfiguration` config.yaml, `installation` Python, Version, Update |

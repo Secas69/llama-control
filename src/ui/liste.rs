@@ -42,6 +42,14 @@ impl App {
             }
             hilfe::info(ui, "Bei Anfragen laden");
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let mut an = self.einst.websuche;
+            if schalter(ui, &mut an, "Websuche im Chat").changed() {
+                self.einstellen(|e| e.websuche = an);
+            }
+            hilfe::info(ui, "Websuche im Chat");
+        });
         let entladen = ui.horizontal(|ui| {
             hinweis(ui, "Entladen nach");
             hilfe::info(ui, "Entladen nach");

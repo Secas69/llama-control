@@ -167,6 +167,8 @@ fn einstellungen(p: &mut Probe) {
     assert!(p.sichtbar("Hilfe: Kontext") && p.sichtbar("Verstanden"));
     p.klick_liste("30 Minuten", "1 Stunde");
     assert_eq!(konfig::einstellungen_laden().entladen_nach_min, 60);
+    p.klick("Websuche im Chat");
+    assert!(konfig::einstellungen_laden().websuche);
     p.klick("Bei Anfragen laden");
     assert!(!konfig::einstellungen_laden().auto_wechsel);
 }

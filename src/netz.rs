@@ -7,13 +7,12 @@ use ureq::http::Response;
 
 /// Fuer Adressen im Internet; Fehlercodes (4xx/5xx) werden zu `Err`
 pub fn agent(grenze: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(grenze))
-        .user_agent("llama-control")
-        // ureq nimmt sonst Rustls; eingebaut ist nur Windows-TLS (native-tls)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build())
-        .build()
-        .into()
+    // ureq nimmt sonst Rustls und eine eigene Zertifikatsliste; eingebaut ist nur Windows-TLS mit dem Speicher von Windows
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder().timeout_global(Some(grenze)).user_agent("llama-control").tls_config(tls).build().into()
 }
 
 /// Fuer Server auf 127.0.0.1; Fehlercodes kommen als normale Antwort, damit ihre Meldung lesbar bleibt

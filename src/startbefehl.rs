@@ -4,11 +4,12 @@ use crate::analyse::Analyse;
 use crate::argumente;
 use crate::konfig::{Modell, Profil};
 use crate::plan::{Modus, Plan};
+use crate::websuche;
 use std::fmt::Display;
 use std::path::Path;
 
 /// Argumente fuer llama-server, ohne den Programmnamen
-pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<String> {
+pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, websuche: bool) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let mut add = |teile: &[&dyn Display]| v.extend(teile.iter().map(|t| t.to_string()));
     let q = &p.parameter;
@@ -56,6 +57,9 @@ pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<Strin
         add(&[&"--presence-penalty", &o.presence_penalty]);
     }
     add(&[&"--seed", &q.seed, &"-n", &q.n_predict]);
+    if websuche {
+        add(&[&"--mcp-servers-json", &websuche::fuer_llama_server()]);
+    }
     v.extend(argumente::teilen(&p.extra));
     v
 }
@@ -74,11 +78,17 @@ mod tests {
         let modell = Modell { id: "m".into(), datei: r"D:\mein modell.gguf".into(), mmproj: Some("b.gguf".into()), ..Default::default() };
         let mut p = Profil { extra: r#"--x "a b""#.into(), ..Default::default() };
         let a = Analyse { experten_mib: 10_000.0, ..Default::default() };
-        let text = |p: &Profil, plan: &Plan| als_text(Path::new(r"C:\l.exe"), &bauen(&modell, &a, p, plan));
+        let text = |p: &Profil, plan: &Plan| als_text(Path::new(r"C:\l.exe"), &bauen(&modell, &a, p, plan, false));
         let t = text(&p, &Plan { bild_an: true, ..Default::default() });
         assert!(t.starts_with(r#""C:\l.exe" -m "D:\mein modell.gguf" --load-mode none --cache-ram 2048"#), "{t}");
         assert!(t.contains("--mmproj b.gguf --no-mmproj-offload --temp 0.8 --top-p 0.95"), "{t}");
         assert!(t.ends_with(r#"--seed -1 -n -1 --x "a b""#), "{t}");
+
+        let mit_suche = bauen(&modell, &a, &p, &Plan::default(), true);
+        let i = mit_suche.iter().position(|t| t == "--mcp-servers-json").unwrap();
+        let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();
+        assert_eq!(server["mcpServers"]["exa"]["args"][0], "--websuche");
+        assert!(!t.contains("--mcp-servers-json"), "{t}");
 
         p.denken = false;
         let t = text(&p, &Plan { modus: Modus::Cache, cache_mib: 5000.0, mtp_an: true, ..Default::default() });

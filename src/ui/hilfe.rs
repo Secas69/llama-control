@@ -125,6 +125,11 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "An. Beim Spielen aus, damit nichts plötzlich die Grafikkarte belegt.",
     ),
     (
+        "Websuche im Chat",
+        "Der Chat im Browser darf im Internet suchen. Das Modell läuft weiter auf deinem PC, aber die Suchanfragen gehen an den Dienst Exa. Gilt ab dem nächsten Start des Modells.",
+        "An, wenn du aktuelle Dinge fragst. Aus, wenn nichts nach außen gehen soll.",
+    ),
+    (
         "Entladen nach",
         "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei.",
         "30 Minuten.",

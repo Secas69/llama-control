@@ -1,10 +1,10 @@
-//! Aufrufe ohne Fenster: `--mcp`, `--plan [Modell-id]`, `--update-pruefen`. In Debug-Builds auch
+//! Aufrufe ohne Fenster: `--mcp`, `--websuche`, `--plan [Modell-id]`, `--update-pruefen`. In Debug-Builds auch
 //! `--einrichten …` (Schritte der Einrichtung) und der Ersatz fuer llama-server (`attrappe`).
 
 use crate::analyse::Analyse;
 use crate::konfig::{self, Modell};
 use crate::speicher::{Speicher, gb};
-use crate::{llamacpp, mcp, plan, startbefehl};
+use crate::{llamacpp, mcp, plan, startbefehl, websuche};
 use std::time::Instant;
 
 /// Fuehrt einen solchen Aufruf aus; false, wenn das Fenster gemeint ist
@@ -27,6 +27,8 @@ pub fn ausfuehren(argv: &[String]) -> bool {
     }
     if stelle("--mcp").is_some() {
         mcp::lauf();
+    } else if stelle("--websuche").is_some() {
+        websuche::lauf();
     } else if stelle("--update-pruefen").is_some() {
         print!("{}", llamacpp::pruefen_text());
     } else if let Some(i) = stelle("--plan") {
@@ -91,7 +93,7 @@ fn plan_ausgeben(m: &Modell, a: &Analyse, ms: u128, speicher: &Speicher) {
         println!("  Hinweis: {h}");
     }
     let server = llamacpp::server_finden().unwrap_or_default();
-    println!("  {}", startbefehl::als_text(&server, &startbefehl::bauen(m, a, &p, &plan)));
+    println!("  {}", startbefehl::als_text(&server, &startbefehl::bauen(m, a, &p, &plan, konfig::einstellungen_laden().websuche)));
 }
 
 /// `--einrichten llama | modelle <Ordner> | litellm | comfy <Ordner> | entpacken <7z> <Ziel>`;

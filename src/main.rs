@@ -16,6 +16,7 @@ mod mcp;
 mod nutzung;
 mod tray;
 mod ui;
+mod websuche;
 mod weiche;
 // Modelle und Werte
 mod analyse;

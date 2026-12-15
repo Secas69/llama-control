@@ -19,6 +19,8 @@ pub struct Einstellungen {
     pub auto_wechsel: bool,
     /// Modell nach so vielen Minuten ohne Anfrage entladen; 0 = nie
     pub entladen_nach_min: u32,
+    /// llama-server mit Websuche starten; die Suchanfragen gehen an Exa
+    pub websuche: bool,
     /// LiteLLM mit der Steuerung starten
     pub litellm: bool,
     pub litellm_port: u16,
@@ -41,6 +43,7 @@ impl Default for Einstellungen {
             weiche_port: 8098,
             auto_wechsel: true,
             entladen_nach_min: 30,
+            websuche: false,
             litellm: true,
             litellm_port: 4000,
             hilfe: true,
