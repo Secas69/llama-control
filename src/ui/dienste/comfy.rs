@@ -1,6 +1,5 @@
 //! ComfyUI: Kopf mit Start und Stopp, Uebersicht, Version und Installation.
 
-use super::bildmodelle::Modelldateien;
 use super::{Dienste, Reiter};
 use crate::comfy::{self, Fassung};
 use crate::kern::{Art, Geteilt};
@@ -20,6 +19,27 @@ struct Erreichbar {
     zuletzt: Option<Instant>,
     ja: bool,
     prueft: bool,
+    /// Prozess, der schon einmal geantwortet hat. Beim Rechnen antwortet ComfyUI manchmal nicht, bereit ist es trotzdem.
+    bereit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lage {
+    Aus,
+    /// der Prozess laeuft, antwortet aber noch nicht
+    Startet,
+    Bereit,
+}
+
+impl Erreichbar {
+    fn lage(&self, eigener: Option<u32>) -> Lage {
+        match eigener {
+            Some(pid) if self.ja || self.bereit == Some(pid) => Lage::Bereit,
+            Some(_) => Lage::Startet,
+            None if self.ja => Lage::Bereit,
+            None => Lage::Aus,
+        }
+    }
 }
 
 /// Was das Fenster ueber ComfyUI weiss. Kopien teilen sich den Stand mit der Hintergrundarbeit.
@@ -32,7 +52,7 @@ pub struct ComfyUi {
     /// dorthin wuerde ComfyUI installiert
     ziel: PathBuf,
     /// Auswahl fuer den Reiter „Bildmodelle“; None = beim naechsten Mal suchen
-    pub(super) dateien: Option<Modelldateien>,
+    pub(super) dateien: Option<comfy::Modelldateien>,
 }
 
 impl ComfyUi {
@@ -72,18 +92,27 @@ impl ComfyUi {
         pakete::ist_neuer(&neueste, &comfy::version_installiert()?).then_some(neueste)
     }
 
-    /// Laeuft ComfyUI (auch ausserhalb gestartet)? Fragt alle 3 s im Hintergrund nach.
-    pub fn laeuft(&self) -> bool {
+    /// Laeuft ComfyUI (auch ausserhalb gestartet), und antwortet es schon? Fragt im Hintergrund nach.
+    pub fn lage(&self) -> Lage {
+        let eigener = comfy::pid();
         let mut e = sperren(&self.erreichbar);
-        if !e.prueft && e.zuletzt.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+        let lage = e.lage(eigener);
+        let pause = if lage == Lage::Startet { 1 } else { 3 };
+        if !e.prueft && e.zuletzt.is_none_or(|t| t.elapsed() >= Duration::from_secs(pause)) {
             e.prueft = true;
             let ziel = self.erreichbar.clone();
             std::thread::spawn(move || {
                 let ja = comfy::erreichbar(&comfy::einstellungen_laden().comfy_url);
-                *sperren(&ziel) = Erreichbar { zuletzt: Some(Instant::now()), ja, prueft: false };
+                let mut e = sperren(&ziel);
+                let bereit = if ja { eigener } else { e.bereit };
+                *e = Erreichbar { zuletzt: Some(Instant::now()), ja, prueft: false, bereit };
             });
         }
-        comfy::pid().is_some() || e.ja
+        lage
+    }
+
+    pub fn laeuft(&self) -> bool {
+        self.lage() != Lage::Aus
     }
 
     pub fn dateien_vergessen(&mut self) {
@@ -95,15 +124,16 @@ impl Dienste {
     pub(super) fn comfy_kopf(&mut self, ui: &mut egui::Ui) {
         let url = comfy::einstellungen_laden().comfy_url;
         let eigen = comfy::pid();
-        let laeuft = self.comfy.laeuft();
-        let (ton, stand) = match (eigen, laeuft) {
-            (Some(p), _) => (Ton::Gut, format!("läuft unter {url} · Prozess {p}")),
-            (None, true) => (Ton::Gut, format!("läuft unter {url} · außerhalb gestartet")),
-            _ => (Ton::Aus, "gestoppt · startet bei der ersten Bildanfrage von selbst".into()),
+        let lage = self.comfy.lage();
+        let (ton, stand) = match (lage, eigen) {
+            (Lage::Startet, _) => (Ton::Warnung, "startet … das kann eine Minute dauern".into()),
+            (Lage::Bereit, Some(p)) => (Ton::Gut, format!("läuft unter {url} · Prozess {p}")),
+            (Lage::Bereit, None) => (Ton::Gut, format!("läuft unter {url} · außerhalb gestartet")),
+            (Lage::Aus, _) => (Ton::Aus, "gestoppt · startet bei der ersten Bildanfrage von selbst".into()),
         };
         let vorgang = &self.comfy.vorgang;
         kopfzeile(ui, "ComfyUI", ton, &stand, |ui| {
-            if !laeuft {
+            if lage == Lage::Aus {
                 if hauptknopf(ui, vorgang.frei(), symbol::START, "Starten").clicked() {
                     let z = self.z.clone();
                     vorgang.starten("ComfyUI startet (bis etwa 1 Minute) …", move |_| {
@@ -113,14 +143,14 @@ impl Dienste {
                 return;
             }
             let hilfe = "Öffnet die Oberfläche von ComfyUI. Dort erzeugst du Bilder und findest Vorlagen samt Download der Modelle.";
-            if hauptknopf(ui, true, symbol::CHAT, "Im Browser öffnen").on_hover_text(hilfe).clicked() {
+            if lage == Lage::Bereit && hauptknopf(ui, true, symbol::CHAT, "Im Browser öffnen").on_hover_text(hilfe).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
             }
             let stopp = knopf(ui, eigen.is_some(), Some(symbol::STOPP), "Stopp");
             if stopp.on_disabled_hover_text("Außerhalb gestartet, bitte dort beenden").clicked() {
                 comfy::beenden();
             }
-            if knopf(ui, vorgang.frei(), None, "Grafikspeicher freigeben").clicked() {
+            if lage == Lage::Bereit && knopf(ui, vorgang.frei(), None, "Grafikspeicher freigeben").clicked() {
                 vorgang.starten("ComfyUI gibt Grafikspeicher frei …", |_| {
                     comfy::freigeben();
                     Ok("Die Modelle in ComfyUI sind entladen.".into())
@@ -242,5 +272,21 @@ impl Dienste {
             }
         };
         self.comfy.vorgang.melden(ergebnis);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erst_bereit_wenn_es_geantwortet_hat() {
+        let e = |ja, bereit| Erreichbar { ja, bereit, ..Default::default() };
+        assert_eq!(e(false, None).lage(None), Lage::Aus);
+        assert_eq!(e(false, None).lage(Some(7)), Lage::Startet, "der Prozess allein genuegt nicht");
+        assert_eq!(e(true, Some(7)).lage(Some(7)), Lage::Bereit);
+        assert_eq!(e(false, Some(7)).lage(Some(7)), Lage::Bereit, "rechnet gerade und antwortet nicht");
+        assert_eq!(e(false, Some(7)).lage(Some(8)), Lage::Startet, "neu gestartet");
+        assert_eq!(e(true, None).lage(None), Lage::Bereit, "ausserhalb gestartet");
     }
 }

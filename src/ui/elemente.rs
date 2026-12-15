@@ -111,8 +111,20 @@ pub fn karte<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R
 
 /// Abschnitt, der sich auf- und zuklappen laesst; zugeklappt steht rechts eine Kurzfassung
 pub fn klappkarte(ui: &mut egui::Ui, name: &str, kurz: &str, offen: bool, inhalt: impl FnOnce(&mut egui::Ui)) {
+    klappkarte_mit_id(ui, name, name, kurz, offen, inhalt);
+}
+
+/// Dasselbe, wenn sich der Name aendern kann oder mehrfach vorkommt
+pub fn klappkarte_mit_id(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    kurz: &str,
+    offen: bool,
+    inhalt: impl FnOnce(&mut egui::Ui),
+) {
     karte(ui, |ui| {
-        let id = ui.make_persistent_id(("klappkarte", name));
+        let id = ui.make_persistent_id(("klappkarte", id));
         let mut auf = ui.data_mut(|d| *d.get_persisted_mut_or(id, offen));
         let mut symbol_rect = None;
         let kopf = ui

@@ -289,6 +289,17 @@ fn comfy_formulare(p: &mut Probe) {
     let BildEinstellungen { bildmodelle, .. } = einstellungen();
     let loras: Vec<&str> = bildmodelle.iter().map(|m| m.lora.as_str()).collect();
     assert!(loras.contains(&r"unter\stil.safetensors") && bildmodelle[1].id == "flux3-klein-neu", "{loras:?}");
+
+    // ein SDXL-Checkpoint wird am Inhalt erkannt und steht nach dem Speichern in der Liste
+    let kopf = r#"{"conditioner.embedders.1.x":{}}"#;
+    let checkpoints = ordner.join("ComfyUI").join("models").join("checkpoints");
+    std::fs::create_dir_all(&checkpoints).unwrap();
+    std::fs::write(checkpoints.join("Mein Pony.safetensors"), [&(kopf.len() as u64).to_le_bytes()[..], kopf.as_bytes()].concat()).unwrap();
+    p.klick("Bildmodelle suchen");
+    assert!(p.sichtbar("1 Bildmodelle gefunden. „Speichern“ übernimmt sie."));
+    p.speichern();
+    let neu = einstellungen().bildmodelle.pop().unwrap();
+    assert_eq!((neu.id.as_str(), neu.art, neu.cfg), ("mein-pony", comfy::Familie::Sdxl, 6.0));
 }
 
 // ---------------------------------------------------------------- Bedienung

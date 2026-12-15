@@ -13,6 +13,7 @@ mod startoptionen;
 mod verbrauch;
 
 use self::comfy::ComfyUi;
+pub use self::comfy::Lage;
 use self::entwuerfe::Entwuerfe;
 use self::litellm::LiteLlm;
 use super::elemente::*;

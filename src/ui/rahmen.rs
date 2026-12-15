@@ -1,6 +1,6 @@
 //! Was immer zu sehen ist: oben die Hauptreiter mit Zustand und Speicheranzeige, unten Meldungen und Protokoll.
 
-use super::dienste::Dienst;
+use super::dienste::{Dienst, Lage};
 use super::elemente::*;
 use super::{Ansicht, App, hilfe};
 use crate::kern::{self, Art, Zustand};
@@ -74,7 +74,11 @@ impl App {
         };
         let llamacpp = ReiterStand { ton: None, text: format!("llama.cpp {}", self.llamacpp.version()), update: self.llamacpp.update() };
         let litellm = dienst(litellm::pid().is_some(), litellm::eingerichtet(), self.dienste.litellm.update());
-        let comfy = dienst(self.dienste.comfy.laeuft(), comfy::eingerichtet(), self.dienste.comfy.update());
+        let update = self.dienste.comfy.update();
+        let comfy = match self.dienste.comfy.lage() {
+            Lage::Startet => stand(Ton::Warnung, "startet …", None),
+            lage => dienst(lage == Lage::Bereit, comfy::eingerichtet(), update),
+        };
         [
             (Ansicht::Modelle, modell),
             (Ansicht::Dienst(Dienst::LiteLLM), litellm),

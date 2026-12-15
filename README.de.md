@@ -95,7 +95,8 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
   Der Schalter „Bei Anfragen laden“ (Reiter Modelle unten links, Infobereich, `POST 8099/auto_laden?an=0`)
   schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
-  Bildmodelle stehen in `bilder.json` (wird beim ersten Mal angelegt; LoRA und Vorspann je Eintrag möglich).
+  Bildmodelle stehen in `bilder.json`; „Bildmodelle suchen“ findet SDXL, FLUX 1, FLUX 2/3 und Qwen-Image 2.1 im ComfyUI-Modellordner (am Inhalt der
+  Datei erkannt, nur mit allen Zusatzdateien; LoRA und Vorspann je Eintrag möglich).
 - **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
   Abweichungen in `modelle.json` mit `"werkzeuge": false` bzw. `"denken": false`.
 - **LiteLLM** (Unterordner `litellm\` mit eigener venv, nicht im Repo): Llama Control schreibt `litellm\config.yaml`
@@ -184,7 +185,7 @@ miteinander: `Geteilt` ist der Zustand zum Lesen, `Steuerung` nimmt Befehle an.
 | `tray`, `fenster` | Symbol im Infobereich; Griff, mit dem andere Threads das Fenster zeigen oder wecken |
 | `llamacpp` | llama.cpp installieren und aktualisieren |
 | `litellm\` | `mod` Dienst und Schlüssel, `anbieter` Cloud-Modelle und Namen, `konfiguration` config.yaml, `installation` Python, Version, Update |
-| `comfy\` | `mod` Bildmodelle und Startoptionen, `dienst` Start und Ende, `rechnen` Bilder, `installation` Version, Update |
+| `comfy\` | `mod` Bildmodelle und Startoptionen, `dienst` Start und Ende, `familie` Bildmodelle erkennen, `rechnen` Bilder, `installation` Version, Update |
 | `nutzung` | Verbrauch je Tag und Modell |
 
 **Vom Modell zum Startbefehl:** `gguf` liest den Kopf der Datei, `analyse` macht daraus Gewichte, Kontextbedarf, Engram und

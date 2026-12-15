@@ -3,10 +3,12 @@
 //! `rechnen` (aus einem Prompt ein Bild).
 
 mod dienst;
+mod familie;
 mod installation;
 mod rechnen;
 
 pub use dienst::*;
+pub use familie::*;
 pub use installation::*;
 pub use rechnen::*;
 
@@ -38,8 +40,13 @@ pub struct BildModell {
     /// Name in LiteLLM/OpenCode; leer = bild/<id>
     pub litellm_name: String,
     pub name: String,
+    /// bestimmt den Rechenweg; fehlt sie in alten Dateien, ist es FLUX 2/3
+    pub art: Familie,
+    /// bei SDXL der Checkpoint, der alles enthaelt
     pub unet: String,
     pub clip: String,
+    /// zweiter Text-Encoder (FLUX 1)
+    pub clip2: String,
     pub clip_typ: String,
     pub vae: String,
     pub schritte: u32,
@@ -61,8 +68,10 @@ impl Default for BildEinstellungen {
             id: "flux3-klein".into(),
             litellm_name: String::new(),
             name: "FLUX 3 Klein (int8, ComfyUI)".into(),
+            art: Familie::Flux3,
             unet: "flux3-image-klein-int8-convrot.safetensors".into(),
             clip: "qwen3vl_4b_int8_convrot.safetensors".into(),
+            clip2: String::new(),
             clip_typ: "flux3".into(),
             vae: "flux2-vae.safetensors".into(),
             schritte: 16,

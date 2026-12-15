@@ -135,6 +135,15 @@ fn einrichten(a: &[String]) {
         }
         "litellm" => litellm::einrichten(v, &z),
         "comfy" => comfy::uebernehmen(angabe(1)),
+        // gefundene Bildmodelle und ihre Arbeitsablaeufe, zum Pruefen mit ComfyUI
+        "bildmodelle" => {
+            let fund = comfy::neue_bildmodelle(&comfy::einstellungen_laden(), &[]);
+            let auftrag = comfy::Auftrag { prompt: "a red apple".into(), breite: 832, hoehe: 1216, anzahl: 1, seed: 1 };
+            for m in &fund.neu {
+                println!("{}", serde_json::json!({"modell": m, "ablauf": comfy::arbeitsablauf(m, &auftrag)}));
+            }
+            Ok(format!("{:?}", fund.unvollstaendig))
+        }
         "entpacken" => pakete::siebenz_entpacken(angabe(1), angabe(2), v).map(|()| format!("{:?}", v.stand().fortschritt)),
         x => Err(format!("unbekannt: {x}")),
     });
