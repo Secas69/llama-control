@@ -170,7 +170,7 @@ impl Dienste {
             zeile(ui, "Adresse", |ui| ui.label(fest(format!("http://127.0.0.1:{}", einst.litellm_port))));
             zeile(ui, "Schlüssel", |ui| {
                 if litellm::umgebung().contains_key(litellm::MASTER_KEY) {
-                    ui.label("LITELLM_MASTER_KEY, zu finden im Reiter „Schlüssel“")
+                    ui.label("LITELLM_MASTER_KEY, zu finden unter „Anbieter“")
                 } else {
                     meldung(ui, Ton::Fehler, "fehlt, ohne ihn startet LiteLLM nicht")
                 }

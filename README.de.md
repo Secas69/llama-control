@@ -55,7 +55,7 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   nur, wenn das Feld da ist.
 - **GGUF-Kopf wird gelesen:** Gewichte, Experten (MoE), Engram (`per_layer_token_embd`), MTP, Kontext,
   Attention-Schichten, Sliding Window (Muster je Schicht, Gemma 3 fest 5:1, Schleifen bei Inkling).
-- **Speicherplan** vor dem Start: gestapelte Balken für GPU, RAM und SSD, Ampel (passt / knapp / passt nicht).
+- **Speicherplan** vor dem Start: je ein Balken für GPU und RAM, Ampel (passt / knapp / passt nicht), Einzelheiten beim Überfahren.
   Werte: Messung vom letzten Start > `kv_kib_je_token` in `modelle.json` > Schätzung aus dem GGUF.
 - **Verteilung:** automatisch, nur GPU, nur CPU (Grafikkarte bleibt frei) oder Experten-Cache (`-cmoe --moe-cache-mib`). Die Automatik
   legt lieber den Bildteil auf die CPU, als in den Cache-Modus zu gehen.
@@ -65,7 +65,7 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   GPU-Zuwachs und speichert sie in `messwerte.json`. Der nächste Plan rechnet damit.
 - **Startmodelle:** Wer noch kein Modell hat, lädt beim ersten Start oder unter „Modelle suchen“ mit einem Klick MiniCPM5 1B (0,7 GB)
   oder 2B (1,6 GB) von Hugging Face, mit fester Prüfsumme und den Werten des Herstellers.
-- **Agent-Modus:** Was das Modell im Chat auf dem PC darf, ab Werk aus: „nur ein Ordner“ (lesen und schreiben, feste Grenze), „überall
+- **Agent-Modus:** Was das Modell im Chat auf dem PC darf, ab Werk aus: „Nur Arbeitsordner“ (lesen und schreiben, feste Grenze), „überall
   lesen“ oder „darf alles“ (auch Befehle). Alle Stufen arbeiten im selben Arbeitsordner, der in Llama Control steht. Die Werkzeuge sind
   ein eigener MCP-Server statt `--tools`, sonst hätte der Chat noch eine zweite Ordnerwahl. Der Chat fragt vor jedem Zugriff.
 - **Websuche im Chat:** Der Schalter links gibt dem Chat im Browser die Suche von Exa, ohne Konto und ohne Einrichtung. Ab Werk
@@ -196,7 +196,7 @@ Fähigkeiten, `plan` rechnet mit Profil und Messwerten den Speicherplan, `startb
 `messwerte.json`, `nutzung.json` und `logs\`.
 
 **Oberfläche (`ui\`, egui):** `mod` Stand des Fensters, `rahmen` Kopf und Fuß, `liste` Modelle links, `modell` ein Modell,
-`bibliothek` neue Modelle finden, `einrichtung` erster Start, `llamacpp` und `dienste\` die übrigen Reiter (je Unterreiter eine
+`bibliothek` neue Modelle finden, `einrichtung` erster Start, `einstellungen` und `llamacpp` der Reiter „Einstellungen“, `dienste\` LiteLLM und ComfyUI (je Unterreiter eine
 Datei, `entwuerfe` hält Ungespeichertes), `dialoge` Rückfragen. Darunter `stil` (Farben, Schriften; die Kontraste prüft ein
 Test), `elemente` (Bausteine), `hilfe` (Erklärungen) und `ordner` (Ordner auswählen).
 

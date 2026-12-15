@@ -81,7 +81,7 @@ impl App {
                 ui.label("llama.cpp ist nicht installiert, ohne es startet kein Modell.");
                 rechts(ui, |ui| {
                     if knopf(ui, true, Some(symbol::HERUNTERLADEN), "Zur Installation").clicked() {
-                        self.ansicht = Ansicht::LlamaCpp;
+                        self.ansicht = Ansicht::Einstellungen;
                     }
                 });
             });

@@ -135,14 +135,6 @@ impl Dienste {
     pub(super) fn comfy_uebersicht(&mut self, ui: &mut egui::Ui) {
         self.comfy_version(ui);
         karte(ui, |ui| {
-            titel(ui, "So arbeitet ComfyUI mit");
-            hinweis(
-                ui,
-                "Bei einer Bildanfrage entlädt Llama Control das Sprachmodell, startet ComfyUI bei Bedarf und rechnet das Bild. \
-                 Vor dem nächsten Sprachmodell gibt ComfyUI seinen Grafikspeicher wieder ab.",
-            );
-        });
-        karte(ui, |ui| {
             let b = comfy::einstellungen_laden();
             titel(ui, "Einrichtung");
             let modelle: Vec<&str> = b.bildmodelle.iter().map(|m| m.name.as_str()).collect();

@@ -1,4 +1,4 @@
-//! Reiter „llama.cpp“: installieren, aktualisieren, Aenderungen, Ordner.
+//! llama.cpp im Reiter „Einstellungen“: installieren, aktualisieren, Aenderungen, Ordner.
 //! Nach neuen Versionen sieht er beim Start und danach einmal am Tag selbst nach.
 
 use super::elemente::*;
@@ -177,61 +177,47 @@ impl LlamaCpp {
             (s.lokal, s.neueste.clone(), s.update().map(|n| n.build))
         };
         let frei = self.vorgang.frei();
-        let (ton, stand) = match (update, lokal, &neueste) {
-            (Some(b), ..) => (Ton::Akzent, format!("b{b} ist verfügbar")),
-            (None, None, _) => (Ton::Warnung, "nicht installiert".into()),
-            (None, _, Some(_)) => (Ton::Gut, "aktuell".into()),
-            _ => (Ton::Aus, "noch nicht geprüft".into()),
-        };
-        kopfzeile(ui, "llama.cpp", ton, &stand, |ui| {
-            let aktion = match (lokal, update) {
-                (None, _) => Some("Installieren".to_string()),
-                (_, Some(b)) => Some(format!("Auf b{b} aktualisieren")),
-                _ => None,
-            };
-            if let Some(text) = aktion {
-                let hilfe = "Ein laufendes Modell wird dafür angehalten und danach wieder gestartet. \
-                             Die alte llama-server.exe bleibt als .alt daneben liegen.";
-                if hauptknopf(ui, frei, symbol::HERUNTERLADEN, &text).on_hover_text(hilfe).clicked() {
-                    self.installieren();
-                }
-            }
-            if knopf(ui, frei, Some(symbol::NEU_LADEN), "Jetzt prüfen").clicked() {
-                let h = self.clone();
-                std::thread::spawn(move || h.pruefen());
-            }
-        });
-        ui.add_space(8.0);
-        vorgang_karte(ui, &self.vorgang);
         karte(ui, |ui| {
-            titel(ui, "Version");
-            zeile(ui, "Installiert", |ui| ui.label(fett(self.version())));
-            zeile(ui, "Neueste", |ui| match &neueste {
-                Some(n) => {
-                    ui.label(fett(format!("b{}", n.build)));
-                    hinweis(ui, format!("vom {} · {}", n.datum, n.variante));
-                    ui.hyperlink_to("Release-Seite", &n.seite);
+            titel_einfach(ui, "llama.cpp");
+            zeile(ui, "Version", |ui| {
+                ui.label(fett(self.version()));
+                match (&neueste, update) {
+                    (Some(n), Some(b)) => {
+                        hinweis(ui, format!("b{b} ist verfügbar")).on_hover_text(format!("vom {} · {}", n.datum, n.variante));
+                    }
+                    (Some(_), None) if lokal.is_some() => {
+                        hinweis(ui, "aktuell");
+                    }
+                    _ => {}
                 }
-                None => {
-                    hinweis(ui, "noch nicht geprüft");
+                let text = update.map(|b| format!("Auf b{b} aktualisieren")).or(lokal.is_none().then(|| "Installieren".into()));
+                if let Some(text) = text {
+                    let hilfe = "Ein laufendes Modell wird dafür angehalten und danach wieder gestartet. \
+                                 Die alte llama-server.exe bleibt als .alt daneben liegen.";
+                    if hauptknopf(ui, frei, symbol::HERUNTERLADEN, &text).on_hover_text(hilfe).clicked() {
+                        self.installieren();
+                    }
+                }
+                if symbolknopf(ui, frei, symbol::NEU_LADEN, "Jetzt nach neuer Version sehen").clicked() {
+                    let h = self.clone();
+                    std::thread::spawn(move || h.pruefen());
                 }
             });
             if ordnerzeile(ui, "Ordner", &konfig::llama_ordner(), frei && self.ordner.frei()) {
                 self.ordner.oeffnen(Zweck::LlamaCpp);
             }
-            ui.add_space(4.0);
-            hinweis(ui, "Llama Control sieht beim Start und einmal am Tag nach. Installiert wird nur, wenn du klickst.");
+            vorgang_zeile(ui, &self.vorgang);
         });
         let s = self.stand();
-        if !s.aenderungen.is_empty() {
-            karte(ui, |ui| {
-                titel(ui, format!("Änderungen seit deiner Version ({})", s.aenderungen.len()));
+        if let Some(n) = neueste.filter(|_| !s.aenderungen.is_empty()) {
+            klappkarte(ui, "Was ist neu?", &format!("{} Änderungen", s.aenderungen.len()), false, |ui| {
                 for a in &s.aenderungen {
                     ui.horizontal(|ui| {
                         hinweis(ui, &a.datum);
                         ui.add(egui::Label::new(&a.text).truncate()).on_hover_text(format!("{}\n{}", a.text, a.autor));
                     });
                 }
+                ui.hyperlink_to("Release-Seite", &n.seite);
             });
         }
     }

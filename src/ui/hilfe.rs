@@ -131,8 +131,8 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Agent-Modus",
-        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Nur ein Ordner“: Dateien lesen und schreiben, aber nur in diesem einen Ordner. „Überall lesen“: alle Dateien auf dem PC lesen, nichts ändern. „Darf alles“: überall lesen und ändern und Befehle ausführen. Nennst du keinen Ordner, gilt immer der Arbeitsordner. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
-        "Nur ein Ordner. Leg dort nur Dateien hinein, die das Modell ändern darf.",
+        "Als Agent antwortet das Modell im Chat nicht nur, es kann auf deinem PC selbst etwas tun. „Nur Arbeitsordner“: Dateien lesen und schreiben, aber nur in diesem einen Ordner. „Überall lesen“: alle Dateien auf dem PC lesen, nichts ändern. „Darf alles“: überall lesen und ändern und Befehle ausführen. Nennst du keinen Ordner, gilt immer der Arbeitsordner. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
+        "Nur Arbeitsordner. Leg dort nur Dateien hinein, die das Modell ändern darf.",
     ),
     (
         "Entladen nach",
@@ -253,23 +253,12 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
         },
     ),
     (
-        "llama.cpp",
-        Einfuehrung {
-            titel: "llama.cpp ist der Motor",
-            text: "Dieses kostenlose Programm führt die Sprachmodelle aus. Du bedienst es nie direkt, das übernimmt Llama Control. Es erscheinen fast täglich neue Fassungen.",
-            schritte: &[
-                "Neue Modelle brauchen oft eine neue Fassung. Startet ein frisches Modell nicht, hilft meist ein Update.",
-                "Sonst musst du hier nichts tun.",
-            ],
-        },
-    ),
-    (
         "LiteLLM",
         Einfuehrung {
             titel: "LiteLLM verbindet andere Programme mit deinen Modellen",
             text: "Zum Chatten im Browser brauchst du es nicht. Es lohnt sich, wenn du Programme wie OpenCode benutzt oder Modelle aus dem Internet (etwa OpenAI) dazunehmen willst. Dann stehen alle unter einer Adresse bereit.",
             schritte: &[
-                "Unter „Übersicht“ stehen Adresse und Schlüssel für andere Programme.",
+                "Unter „Übersicht“ steht die Adresse für andere Programme.",
                 "Unter „Anbieter“ nimmst du Cloud-Dienste dazu. Dafür brauchst du dort ein Konto und einen Schlüssel, die Nutzung kann Geld kosten.",
                 "Unter „Verbrauch“ siehst du, was wie viel benutzt wurde.",
             ],

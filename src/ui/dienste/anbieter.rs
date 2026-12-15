@@ -68,7 +68,7 @@ fn formular(ui: &mut egui::Ui, nr: usize, a: &mut Anbieter, schluessel: &[String
         if !a.schluessel_env.is_empty() {
             let da = litellm::umgebung().contains_key(&a.schluessel_env);
             punkt(ui, if da { Ton::Gut } else { Ton::Fehler });
-            hinweis(ui, if da { "vorhanden" } else { "fehlt, im Reiter „Schlüssel“ eintragen" });
+            hinweis(ui, if da { "vorhanden" } else { "fehlt, unten eintragen" });
         }
     });
     zeile(ui, "Modelle", |ui| {

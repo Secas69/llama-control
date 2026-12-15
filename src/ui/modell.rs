@@ -7,7 +7,7 @@ use super::hilfe;
 use crate::analyse::{Analyse, engram_waehlen};
 use crate::kern::{Befehl, Zustand};
 use crate::konfig::{self, Modell, Profil};
-use crate::plan::{Ampel, Modus, Plan, Teil};
+use crate::plan::{Ampel, Modus, Plan};
 use crate::speicher::gb;
 use crate::{litellm, llamacpp, startbefehl};
 use eframe::egui::{self, RichText};
@@ -18,10 +18,7 @@ impl App {
             self.einrichtung_offen = true;
             return;
         };
-        if self.modell_kopf(ui, &modell, z) {
-            self.neu_einlesen();
-            return;
-        }
+        self.modell_kopf(ui, &modell, z);
         self.profil_zeile(ui, &modell);
         ui.add_space(8.0);
         let plan = self.plan(z);
@@ -31,23 +28,25 @@ impl App {
             if let (Some(plan), Some(a)) = (&plan, analyse) {
                 speicherplan(ui, plan, a);
             }
-            laden(ui, p, analyse);
-            sampling(ui, p, &modell);
-            if let Some(a) = analyse.filter(|a| !a.engramme.is_empty()) {
-                engram(ui, p, a);
-            }
-            erweitert(ui, p);
-            if let (Some(plan), Some(a)) = (&plan, analyse) {
-                befehl(ui, &modell, a, p, plan);
-            }
+            wichtiges(ui, p, analyse);
+            klappkarte(ui, "Weitere Einstellungen", "", false, |ui| {
+                laden(ui, p, analyse);
+                sampling(ui, p, &modell);
+                if let Some(a) = analyse.filter(|a| !a.engramme.is_empty()) {
+                    engram(ui, p, a);
+                }
+                erweitert(ui, p);
+                if let (Some(plan), Some(a)) = (&plan, analyse) {
+                    befehl(ui, &modell, a, p, plan);
+                }
+            });
             ui.add_space(12.0);
         });
     }
 
-    /// Name, Zustand und Aktionen; true, wenn neu eingelesen werden soll
-    fn modell_kopf(&mut self, ui: &mut egui::Ui, modell: &Modell, z: &Zustand) -> bool {
+    /// Name, Zustand und Aktionen
+    fn modell_kopf(&mut self, ui: &mut egui::Ui, modell: &Modell, z: &Zustand) {
         let dieses = z.laeuft && z.modell_id.as_ref() == Some(&modell.id);
-        let mut neu_einlesen = false;
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
             let platz = if dieses { 480.0 } else { 330.0 };
@@ -77,15 +76,12 @@ impl App {
                 if stoppen {
                     self.kern.senden(Befehl::Stopp);
                 }
-                let hilfe = "Modelle, Messwerte und Profile neu von der Platte lesen";
-                neu_einlesen = symbolknopf(ui, true, symbol::NEU_LADEN, hilfe).clicked();
             });
         });
         if dieses {
             betriebszustand(ui, z);
         }
         self.merkmale(ui, modell);
-        neu_einlesen
     }
 
     /// Startet sofort, wenn es passt; sonst erst nachfragen und erklaeren
@@ -120,31 +116,20 @@ impl App {
                 return;
             }
         };
-        marken(ui, |ui| {
-            marke(ui, &a.architektur).on_hover_text(format!("Bauart des Modells\n{}", modell.datei));
-            if !a.haupt_typ.is_empty() {
-                marke(ui, &a.haupt_typ).on_hover_text(
-                    "Quantisierung: wie stark das Modell verkleinert wurde. Kleinere Zahlen (Q3, Q4) sparen Platz, größere (Q6, Q8) sind genauer. \
-                     Q4 bis Q5 ist ein guter Mittelweg.",
-                );
-            }
-            marke(ui, &format!("Gewichte {} GB", gb(a.gewichte_mib())))
-                .on_hover_text("Größe des Modells. Am schnellsten ist es, wenn alles in den Grafikspeicher passt.");
-            if a.ist_moe() {
-                marke(ui, &format!("davon Experten {} GB", gb(a.experten_mib))).on_hover_text(
-                    "Das Modell besteht aus vielen Spezialisten, von denen je Wort nur wenige rechnen (Mixture of Experts). \
-                     Deshalb ist es schnell und kann zum Teil im Arbeitsspeicher liegen.",
-                );
-            }
-            if a.ple_mib > 0.0 {
-                marke(ui, &format!("Engram {} {} GB", a.ple_typ, gb(a.ple_mib)))
-                    .on_hover_text("n-Gramm-Tabelle, braucht keinen Grafikspeicher");
-            }
-            if a.kontext_max > 0 {
-                marke(ui, &format!("Kontext bis {}K", a.kontext_max / 1024))
-                    .on_hover_text("So viel Text kann das Modell höchstens im Blick behalten. Mehr Kontext braucht mehr Speicher.");
-            }
-        });
+        let mut kurz = vec![a.haupt_typ.clone(), format!("{} GB", gb(a.gewichte_mib()))];
+        let mut mehr = vec![format!("Bauart: {}", a.architektur)];
+        if a.ist_moe() {
+            mehr.push(format!("davon Experten: {} GB, sie können zum Teil im Arbeitsspeicher liegen", gb(a.experten_mib)));
+        }
+        if a.ple_mib > 0.0 {
+            mehr.push(format!("Engram {}: {} GB, braucht keinen Grafikspeicher", a.ple_typ, gb(a.ple_mib)));
+        }
+        if a.kontext_max > 0 {
+            kurz.push(format!("Kontext bis {}K", a.kontext_max / 1024));
+        }
+        mehr.push(modell.datei.clone());
+        kurz.retain(|k| !k.is_empty());
+        hinweis(ui, kurz.join(" · ")).on_hover_text(mehr.join("\n"));
     }
 
     fn profil_zeile(&mut self, ui: &mut egui::Ui, modell: &Modell) {
@@ -213,6 +198,7 @@ fn betriebszustand(ui: &mut egui::Ui, z: &Zustand) {
 
 // ---------------------------------------------------------------- Speicherplan
 
+/// Passt es? Ein Balken je Speicher; die Einzelheiten stehen im Hinweis, Ratschlaege nur, wenn es eng wird
 fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
     karte(ui, |ui| {
         let (ton, urteil) = match plan.ampel() {
@@ -230,58 +216,44 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
         };
         ui.horizontal(|ui| {
             titel(ui, "Speicherplan");
-            ui.add_space(4.0);
             punkt(ui, ton);
-            let farbe = ton.farbe(&farben(ui));
-            ui.label(fett(urteil).color(farbe));
-            rechts(ui, |ui| hinweis(ui, verteilung));
+            ui.label(fett(urteil).color(ton.farbe(&farben(ui))));
+            rechts(ui, |ui| hinweis(ui, verteilung).on_hover_text(einzelheiten(plan)));
         });
         let s = &plan.speicher;
         if plan.modus != Modus::Cpu {
-            let gpu = format!("braucht {} GB, frei sind {} von {:.0} GB", gb(plan.gpu_bedarf()), gb(s.gpu_frei), s.gpu_gesamt / 1024.0);
-            speicherort(ui, "GPU", gpu, &plan.gpu, s.gpu_gesamt, s.gpu_frei);
-            kontext_hinweis(ui, plan);
+            speicherbalken(ui, "GPU", &plan.gpu, s.gpu_gesamt, s.gpu_frei, ton);
         }
         if !plan.ram.is_empty() {
-            let ram = format!("braucht {} GB, frei sind {} GB", gb(plan.ram_bedarf()), gb(s.ram_frei));
-            speicherort(ui, "RAM", ram, &plan.ram, s.ram_gesamt, s.ram_frei);
+            speicherbalken(ui, "RAM", &plan.ram, s.ram_gesamt, s.ram_frei, ton);
         }
-        if !plan.ssd.is_empty() {
-            speicherort(ui, "SSD", format!("{} GB werden bei Bedarf gelesen", gb(Plan::summe(&plan.ssd))), &[], 0.0, 0.0);
+        if plan.ampel() != Ampel::Gruen && plan.modus != Modus::Cpu {
+            kontext_hinweis(ui, plan);
         }
         for h in &plan.hinweise {
-            ui.add_space(4.0);
             meldung(ui, Ton::Warnung, h);
         }
-        ui.add_space(4.0);
-        let bild = match (plan.bild_an, plan.bild_gpu) {
-            (false, _) => "aus",
-            (true, true) => "auf der GPU",
-            (true, false) => "auf der CPU",
-        };
-        hinweis(
-            ui,
-            format!(
-                "Kontext {:.1} KiB je Token ({}) · Rechenpuffer {} · MTP {} · Bildteil {bild}",
-                plan.kv_kib,
-                plan.kv_quelle,
-                plan.rechen_quelle,
-                if plan.mtp_an { "an" } else { "aus" },
-            ),
-        );
     });
 }
 
-/// Name und Bedarf, darunter die Teile als Balken (bei der SSD ohne)
-fn speicherort(ui: &mut egui::Ui, name: &str, text: String, teile: &[(Teil, f64)], gesamt: f64, frei: f64) {
-    ui.add_space(6.0);
-    textzeile(ui, |ui| {
-        ui.label(fett(name));
-        hinweis(ui, text);
-    });
-    if !teile.is_empty() {
-        stapel(ui, teile, gesamt, frei);
+fn einzelheiten(plan: &Plan) -> String {
+    let bild = match (plan.bild_an, plan.bild_gpu) {
+        (false, _) => "aus",
+        (true, true) => "auf der GPU",
+        (true, false) => "auf der CPU",
+    };
+    let mtp = if plan.mtp_an { "an" } else { "aus" };
+    let mut t = format!(
+        "Kontext: {:.1} KiB je Token ({})\nRechenpuffer: {}\nMTP: {mtp}\nBildteil: {bild}",
+        plan.kv_kib, plan.kv_quelle, plan.rechen_quelle
+    );
+    if plan.modus != Modus::Cpu {
+        t += &format!("\nGanz auf die GPU passen zurzeit bis zu {}K Kontext", plan.kontext_gpu / 1024);
     }
+    if !plan.ssd.is_empty() {
+        t += &format!("\nVon der SSD werden bei Bedarf {} GB gelesen", gb(Plan::summe(&plan.ssd)));
+    }
+    t
 }
 
 /// Wie viel Kontext zurzeit ganz auf die GPU passt, und was sonst fehlt
@@ -304,12 +276,12 @@ fn kontext_hinweis(ui: &mut egui::Ui, plan: &Plan) {
 
 // ---------------------------------------------------------------- Werte des Profils
 
-fn laden(ui: &mut egui::Ui, p: &mut Profil, a: Option<&Analyse>) {
+/// Was man wirklich einstellt
+fn wichtiges(ui: &mut egui::Ui, p: &mut Profil, a: Option<&Analyse>) {
     // solange die Analyse fehlt, nur das zeigen, was fuer jedes Modell gilt
     let unbekannt = Analyse::default();
     let a = a.unwrap_or(&unbekannt);
-    let kurz = format!("Kontext {}K · KV {}", p.kontext / 1024, p.kv);
-    klappkarte(ui, "Laden", &kurz, true, |ui| {
+    karte(ui, |ui| {
         let max = if a.kontext_max > 0 { a.kontext_max.max(8192) } else { 262_144 };
         zeile(ui, "Kontext", |ui| {
             // im schmalen Fenster gibt der Regler nach, nicht die Auswahl daneben
@@ -320,39 +292,53 @@ fn laden(ui: &mut egui::Ui, p: &mut Profil, a: Option<&Analyse>) {
             wahl.retain(|(w, _)| *w <= max);
             segmente(ui, &mut p.kontext, &wahl);
         });
-        zeile(ui, "Genauigkeit KV-Cache", |ui| {
-            segmente(ui, &mut p.kv, &[("q4_0", "q4_0"), ("q8_0", "q8_0"), ("f16", "f16")])
-                .on_hover_text("q8_0 ist der übliche Mittelweg. f16 braucht etwa doppelt so viel Grafikspeicher, q4_0 etwa halb so viel.");
-        });
         zeile(ui, "Verteilung", |ui| {
             let wahl = [("auto", "Automatisch"), ("gpu", "Nur GPU"), ("cpu", "Nur CPU"), ("cache", "Experten-Cache")];
             segmente(ui, &mut p.modus, if a.ist_moe() { &wahl } else { &wahl[..3] });
         });
-        if a.ist_moe() {
-            experten_cache(ui, p, a.experten_mib as u32);
-        }
-        if a.hat_mtp {
-            zeile(ui, "Schneller decodieren (MTP)", |ui| {
-                segmente(ui, &mut p.mtp, &[("auto", "Auto"), ("an", "An"), ("aus", "Aus")]);
-                if p.mtp != "aus" {
-                    ui.add_space(8.0);
-                    hinweis(ui, "Tiefe");
-                    ui.add(egui::DragValue::new(&mut p.mtp_n).range(1..=4).speed(0.05));
-                }
-            });
-        }
-        if a.mmproj_mib > 0.0 {
-            zeile(ui, "Bilder verstehen", |ui| {
-                let mut an = !p.ohne_bild;
-                if schalter(ui, &mut an, "").changed() {
-                    p.ohne_bild = !an;
-                }
-                if an {
-                    segmente(ui, &mut p.bild_ort, &[("auto", "Auto"), ("gpu", "GPU"), ("cpu", "CPU")]);
-                }
-            });
-        }
+        zeile(ui, "Denken", |ui| schalter(ui, &mut p.denken, "vor der Antwort nachdenken"));
     });
+}
+
+/// Ueberschrift innerhalb von „Weitere Einstellungen“
+fn abschnitt(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(14.0);
+    titel(ui, name);
+    ui.add_space(2.0);
+}
+
+fn laden(ui: &mut egui::Ui, p: &mut Profil, a: Option<&Analyse>) {
+    let unbekannt = Analyse::default();
+    let a = a.unwrap_or(&unbekannt);
+    abschnitt(ui, "Laden");
+    zeile(ui, "Genauigkeit KV-Cache", |ui| {
+        segmente(ui, &mut p.kv, &[("q4_0", "q4_0"), ("q8_0", "q8_0"), ("f16", "f16")])
+            .on_hover_text("q8_0 ist der übliche Mittelweg. f16 braucht etwa doppelt so viel Grafikspeicher, q4_0 etwa halb so viel.");
+    });
+    if a.ist_moe() {
+        experten_cache(ui, p, a.experten_mib as u32);
+    }
+    if a.hat_mtp {
+        zeile(ui, "Schneller decodieren (MTP)", |ui| {
+            segmente(ui, &mut p.mtp, &[("auto", "Auto"), ("an", "An"), ("aus", "Aus")]);
+            if p.mtp != "aus" {
+                ui.add_space(8.0);
+                hinweis(ui, "Tiefe");
+                ui.add(egui::DragValue::new(&mut p.mtp_n).range(1..=4).speed(0.05));
+            }
+        });
+    }
+    if a.mmproj_mib > 0.0 {
+        zeile(ui, "Bilder verstehen", |ui| {
+            let mut an = !p.ohne_bild;
+            if schalter(ui, &mut an, "").changed() {
+                p.ohne_bild = !an;
+            }
+            if an {
+                segmente(ui, &mut p.bild_ort, &[("auto", "Auto"), ("gpu", "GPU"), ("cpu", "CPU")]);
+            }
+        });
+    }
 }
 
 fn experten_cache(ui: &mut egui::Ui, p: &mut Profil, experten_mib: u32) {
@@ -373,95 +359,88 @@ fn experten_cache(ui: &mut egui::Ui, p: &mut Profil, experten_mib: u32) {
 }
 
 fn sampling(ui: &mut egui::Ui, p: &mut Profil, modell: &Modell) {
-    let (art, temp) = if p.denken { ("mit Denken", p.parameter.temp) } else { ("ohne Denken", p.ohne_denken.temp) };
-    klappkarte(ui, "Antwortverhalten", &format!("{art} · Temperatur {temp}"), true, |ui| {
-        ui.horizontal(|ui| {
-            schalter(ui, &mut p.denken, "Denken");
-            if let Some(e) = &modell.sampling {
-                rechts(ui, |ui| {
-                    if knopf(ui, true, None, "Empfehlung übernehmen").on_hover_text(e.kurz()).clicked() {
-                        e.anwenden(&mut p.parameter);
-                        p.ohne_denken = konfig::SamplingOhneDenken::default();
-                    }
-                });
-            }
-        });
-        ui.add_space(4.0);
-        feldgruppe(ui, |ui| {
-            let (mit, ohne) = (&mut p.parameter, &mut p.ohne_denken);
-            let (temp, top_p, top_k, min_p, presence) = if p.denken {
-                (&mut mit.temp, &mut mit.top_p, &mut mit.top_k, &mut mit.min_p, &mut mit.presence_penalty)
-            } else {
-                (&mut ohne.temp, &mut ohne.top_p, &mut ohne.top_k, &mut ohne.min_p, &mut ohne.presence_penalty)
-            };
-            zahl_feld(ui, "Temperatur", temp, 0.0, 2.0, 0.01);
-            zahl_feld(ui, "Top-P", top_p, 0.0, 1.0, 0.01);
-            zahl_feld(ui, "Top-K", top_k, 0, 200, 0.2);
-            zahl_feld(ui, "Min-P", min_p, 0.0, 1.0, 0.01);
-            zahl_feld(ui, "Presence", presence, 0.0, 2.0, 0.01);
-            if p.denken {
-                zahl_feld(ui, "Repeat", &mut mit.repeat_penalty, 0.5, 2.0, 0.01);
-                zahl_feld(ui, "Frequency", &mut mit.frequency_penalty, 0.0, 2.0, 0.01);
-            }
-        });
+    abschnitt(ui, "Antwortverhalten");
+    ui.horizontal(|ui| {
+        if let Some(e) = &modell.sampling {
+            rechts(ui, |ui| {
+                if knopf(ui, true, None, "Empfehlung übernehmen").on_hover_text(e.kurz()).clicked() {
+                    e.anwenden(&mut p.parameter);
+                    p.ohne_denken = konfig::SamplingOhneDenken::default();
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
+    feldgruppe(ui, |ui| {
+        let (mit, ohne) = (&mut p.parameter, &mut p.ohne_denken);
+        let (temp, top_p, top_k, min_p, presence) = if p.denken {
+            (&mut mit.temp, &mut mit.top_p, &mut mit.top_k, &mut mit.min_p, &mut mit.presence_penalty)
+        } else {
+            (&mut ohne.temp, &mut ohne.top_p, &mut ohne.top_k, &mut ohne.min_p, &mut ohne.presence_penalty)
+        };
+        zahl_feld(ui, "Temperatur", temp, 0.0, 2.0, 0.01);
+        zahl_feld(ui, "Top-P", top_p, 0.0, 1.0, 0.01);
+        zahl_feld(ui, "Top-K", top_k, 0, 200, 0.2);
+        zahl_feld(ui, "Min-P", min_p, 0.0, 1.0, 0.01);
+        zahl_feld(ui, "Presence", presence, 0.0, 2.0, 0.01);
+        if p.denken {
+            zahl_feld(ui, "Repeat", &mut mit.repeat_penalty, 0.5, 2.0, 0.01);
+            zahl_feld(ui, "Frequency", &mut mit.frequency_penalty, 0.0, 2.0, 0.01);
+        }
     });
 }
 
 fn engram(ui: &mut egui::Ui, p: &mut Profil, a: &Analyse) {
     let titel_von = |wunsch: &str| engram_waehlen(&a.engramme, wunsch).map(|e| e.titel()).unwrap_or_default();
-    klappkarte(ui, "Engram", &titel_von(&p.engram), false, |ui| {
-        hinweis(
-            ui,
-            "Die n-Gramm-Tabelle braucht keinen Grafikspeicher. Genauere Fassungen bleiben näher am Original \
+    abschnitt(ui, "Engram");
+    hinweis(
+        ui,
+        "Die n-Gramm-Tabelle braucht keinen Grafikspeicher. Genauere Fassungen bleiben näher am Original \
              (KLD, kleiner ist besser; Werte von Unsloth).",
-        );
-        ui.radio_value(&mut p.engram, "auto".into(), format!("Automatisch, die genaueste ({})", titel_von("auto")));
-        for e in &a.engramme {
-            let kld = e.kld().map(|k| format!(" · KLD {k:.4}")).unwrap_or_default();
-            ui.radio_value(&mut p.engram, e.schluessel.clone(), format!("{} · {} GB{kld}", e.titel(), gb(e.mib)));
-        }
-        ui.add_space(4.0);
-        zeile(ui, "Ablage", |ui| {
-            segmente(ui, &mut p.engram_ablage, &[("ssd", "SSD, bei Bedarf lesen"), ("ram", "Ganz in den RAM")])
-                .on_hover_text("SSD kostet keinen RAM. Im RAM ist es etwas schneller, belegt aber die volle Größe.");
-        });
+    );
+    ui.radio_value(&mut p.engram, "auto".into(), format!("Automatisch, die genaueste ({})", titel_von("auto")));
+    for e in &a.engramme {
+        let kld = e.kld().map(|k| format!(" · KLD {k:.4}")).unwrap_or_default();
+        ui.radio_value(&mut p.engram, e.schluessel.clone(), format!("{} · {} GB{kld}", e.titel(), gb(e.mib)));
+    }
+    ui.add_space(4.0);
+    zeile(ui, "Ablage", |ui| {
+        segmente(ui, &mut p.engram_ablage, &[("ssd", "SSD, bei Bedarf lesen"), ("ram", "Ganz in den RAM")])
+            .on_hover_text("SSD kostet keinen RAM. Im RAM ist es etwas schneller, belegt aber die volle Größe.");
     });
 }
 
 fn erweitert(ui: &mut egui::Ui, p: &mut Profil) {
-    let kurz = format!("Port {} · {} Threads · Batch {}", p.port, p.parameter.threads, p.parameter.batch);
-    klappkarte(ui, "Erweitert", &kurz, false, |ui| {
-        feldgruppe(ui, |ui| {
-            let q = &mut p.parameter;
-            zahl_feld(ui, "Port", &mut p.port, 1024, 65535, 1.0);
-            zahl_feld(ui, "GPU-Layer", &mut q.ngl, 0, 999, 0.5);
-            zahl_feld(ui, "Threads", &mut q.threads, 1, 64, 0.1);
-            zahl_feld(ui, "Threads Batch", &mut q.threads_batch, 1, 64, 0.1);
-            zahl_feld(ui, "Batch", &mut q.batch, 32, 8192, 8.0);
-            zahl_feld(ui, "UBatch", &mut q.ubatch, 32, 8192, 8.0);
-            zahl_feld(ui, "Max. Token", &mut q.n_predict, -1, 1_000_000, 10.0).on_hover_text("-1 = ohne Grenze");
-            zahl_feld(ui, "Seed", &mut q.seed, -1, i64::MAX, 1.0).on_hover_text("-1 = zufällig");
-            zahl_feld(ui, "Prompt-Cache MiB", &mut p.cache_ram_mib, 0, 32768, 64.0)
-                .on_hover_text("llama.cpp hält frühere Prompts im RAM, Standard dort 8192. 0 = aus.");
-        });
-        ui.add_space(8.0);
-        zeile(ui, "Flash-Attention", |ui| {
-            segmente(ui, &mut p.parameter.flash, &[("auto", "Auto"), ("on", "An"), ("off", "Aus")]);
-        });
-        zeile(ui, "Weitere Argumente", |ui| {
-            let breite = ui.available_width();
-            textfeld(ui, &mut p.extra, breite, "z. B. --cache-reuse 256");
-        });
+    abschnitt(ui, "Erweitert");
+    feldgruppe(ui, |ui| {
+        let q = &mut p.parameter;
+        zahl_feld(ui, "Port", &mut p.port, 1024, 65535, 1.0);
+        zahl_feld(ui, "GPU-Layer", &mut q.ngl, 0, 999, 0.5);
+        zahl_feld(ui, "Threads", &mut q.threads, 1, 64, 0.1);
+        zahl_feld(ui, "Threads Batch", &mut q.threads_batch, 1, 64, 0.1);
+        zahl_feld(ui, "Batch", &mut q.batch, 32, 8192, 8.0);
+        zahl_feld(ui, "UBatch", &mut q.ubatch, 32, 8192, 8.0);
+        zahl_feld(ui, "Max. Token", &mut q.n_predict, -1, 1_000_000, 10.0).on_hover_text("-1 = ohne Grenze");
+        zahl_feld(ui, "Seed", &mut q.seed, -1, i64::MAX, 1.0).on_hover_text("-1 = zufällig");
+        zahl_feld(ui, "Prompt-Cache MiB", &mut p.cache_ram_mib, 0, 32768, 64.0)
+            .on_hover_text("llama.cpp hält frühere Prompts im RAM, Standard dort 8192. 0 = aus.");
+    });
+    ui.add_space(8.0);
+    zeile(ui, "Flash-Attention", |ui| {
+        segmente(ui, &mut p.parameter.flash, &[("auto", "Auto"), ("on", "An"), ("off", "Aus")]);
+    });
+    zeile(ui, "Weitere Argumente", |ui| {
+        let breite = ui.available_width();
+        textfeld(ui, &mut p.extra, breite, "z. B. --cache-reuse 256");
     });
 }
 
 fn befehl(ui: &mut egui::Ui, modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) {
     let Some(server) = llamacpp::server_finden() else { return };
-    klappkarte(ui, "Befehl", "so wird llama-server gestartet", false, |ui| {
-        let text = startbefehl::als_text(&server, &startbefehl::bauen(modell, a, p, plan, &konfig::einstellungen_laden()));
-        ui.add(egui::Label::new(fest(&text)).wrap());
-        if knopf(ui, true, None, "Kopieren").clicked() {
-            ui.ctx().copy_text(text);
-        }
-    });
+    abschnitt(ui, "Befehl");
+    let text = startbefehl::als_text(&server, &startbefehl::bauen(modell, a, p, plan, &konfig::einstellungen_laden()));
+    ui.add(egui::Label::new(fest(&text)).wrap());
+    if knopf(ui, true, None, "Kopieren").clicked() {
+        ui.ctx().copy_text(text);
+    }
 }

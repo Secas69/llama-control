@@ -4,7 +4,7 @@
 pub use super::stil::{Ton, farben, symbol};
 
 use super::hilfe;
-use super::stil::{halbfett, rgb, symbole};
+use super::stil::{halbfett, symbole};
 use crate::plan::{Plan, Teil};
 use crate::speicher::gb;
 use crate::vorgang::Vorgang;
@@ -93,18 +93,23 @@ pub fn info_symbol(ui: &mut egui::Ui, groesse: f32) {
 
 // ---------------------------------------------------------------- Flaechen und Zeilen
 
-/// Karte ueber die ganze Breite
+/// Abschnitt ueber die ganze Breite, ohne Kasten; vom vorigen trennt ihn eine feine Linie
 pub fn karte<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let f = farben(ui);
-    let r = egui::Frame::new().fill(f.karte).corner_radius(10).inner_margin(16).show(ui, |ui| {
+    if ui.min_rect().height() > 1.0 {
+        ui.add_space(12.0);
+        let linie = farben(ui).erhoben;
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, linie));
+        ui.add_space(16.0);
+    }
+    ui.scope(|ui| {
         ui.set_width(ui.available_width());
         inhalt(ui)
-    });
-    ui.add_space(4.0);
-    r.inner
+    })
+    .inner
 }
 
-/// Karte, die sich auf- und zuklappen laesst; zugeklappt steht rechts eine Kurzfassung
+/// Abschnitt, der sich auf- und zuklappen laesst; zugeklappt steht rechts eine Kurzfassung
 pub fn klappkarte(ui: &mut egui::Ui, name: &str, kurz: &str, offen: bool, inhalt: impl FnOnce(&mut egui::Ui)) {
     karte(ui, |ui| {
         let id = ui.make_persistent_id(("klappkarte", name));
@@ -224,15 +229,6 @@ pub fn vorgang_zeile(ui: &mut egui::Ui, v: &Vorgang) {
             meldung(ui, Ton::Fehler, m);
         }
         _ => {}
-    }
-}
-
-/// Dasselbe als eigene Karte
-pub fn vorgang_karte(ui: &mut egui::Ui, v: &Vorgang) {
-    let s = v.stand();
-    let hat_ergebnis = s.ergebnis.is_some_and(|r| r.map_or(true, |m| !m.is_empty()));
-    if s.arbeit.is_some() || hat_ergebnis {
-        karte(ui, |ui| vorgang_zeile(ui, v));
     }
 }
 
@@ -521,64 +517,30 @@ pub fn speicher_anzeige(ui: &mut egui::Ui, name: &str, modell: f64, belegt: f64,
     ));
 }
 
-fn teil_farbe(t: Teil) -> Color32 {
-    match t {
-        Teil::Dicht => rgb(0xE8906F),
-        Teil::Experten => rgb(0xC4623F),
-        Teil::Cache => rgb(0xD97757),
-        Teil::Kv => rgb(0x5B8DD6),
-        Teil::Rechen => rgb(0x8F76C9),
-        Teil::Bild => rgb(0x4FA89A),
-        Teil::Reserve => rgb(0x85858F),
-        Teil::Engram => rgb(0xC9A23F),
-    }
-}
-
-/// Gestapelter Balken mit Legende; gesamt = Kapazitaet, die Linie zeigt, wie viel frei ist
-pub fn stapel(ui: &mut egui::Ui, teile: &[(Teil, f64)], gesamt: f64, frei: f64) {
-    const HOEHE: f32 = 14.0;
+/// Bedarf als Balken, dahinter die Zahlen; die Linie zeigt, wie viel frei ist. Die Teile stehen im Hinweis.
+pub fn speicherbalken(ui: &mut egui::Ui, name: &str, teile: &[(Teil, f64)], gesamt: f64, frei: f64, ton: Ton) {
+    const HOEHE: f32 = 8.0;
     let f = farben(ui);
-    let breite = ui.available_width().max(100.0);
-    let (platz, antwort) = ui.allocate_exact_size(Vec2::new(breite, HOEHE + 8.0), egui::Sense::hover());
-    let rect = egui::Rect::from_center_size(platz.center(), Vec2::new(breite, HOEHE));
-    let p = ui.painter();
-    p.rect_filled(rect, 4.0, f.erhoben);
-    let skala = gesamt.max(Plan::summe(teile)).max(1.0);
-    let mut x = rect.left();
-    for (i, (t, mib)) in teile.iter().enumerate() {
-        let w = (*mib / skala) as f32 * rect.width();
-        if w >= 0.5 {
-            let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new((w - 2.0).max(1.0), rect.height()));
-            let links = if i == 0 { 4 } else { 1 };
-            p.rect_filled(r, egui::CornerRadius { nw: links, sw: links, ne: 1, se: 1 }, teil_farbe(*t));
-            x += w;
+    let bedarf = Plan::summe(teile);
+    ui.horizontal(|ui| {
+        let (platz, _) = ui.allocate_exact_size(Vec2::new(36.0, 24.0), egui::Sense::hover());
+        ui.painter().text(platz.left_center(), egui::Align2::LEFT_CENTER, name, FontId::new(14.0, halbfett()), f.text);
+        let breite = (ui.available_width() - 220.0).max(100.0);
+        let (platz, balken) = ui.allocate_exact_size(Vec2::new(breite, 24.0), egui::Sense::hover());
+        let rect = egui::Rect::from_center_size(platz.center(), Vec2::new(breite, HOEHE));
+        let skala = gesamt.max(bedarf).max(1.0);
+        let anteil = |mib: f64| (mib / skala).clamp(0.0, 1.0) as f32 * breite;
+        let p = ui.painter();
+        p.rect_filled(rect, 4.0, f.erhoben);
+        let farbe = if ton == Ton::Gut { f.akzent } else { ton.farbe(&f) };
+        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(anteil(bedarf), HOEHE)), 4.0, farbe);
+        if frei > 0.0 && frei < skala {
+            p.vline(rect.left() + anteil(frei), rect.y_range().expand(4.0), Stroke::new(2.0, f.text));
         }
-    }
-    if frei > 0.0 && frei < skala {
-        let x = rect.left() + (frei / skala) as f32 * rect.width();
-        p.line_segment([egui::pos2(x, platz.top()), egui::pos2(x, platz.bottom())], Stroke::new(2.0, f.text));
-    }
-    let text: Vec<String> = teile.iter().map(|(t, m)| format!("{}: {} GB", t.name(), gb(*m))).collect();
-    antwort.on_hover_text(format!("{}\n\nDie senkrechte Linie zeigt den freien Platz.", text.join("\n")));
-    marken(ui, |ui| {
-        for (t, m) in teile {
-            farbfeld(ui, teil_farbe(*t), &format!("{} {}", t.name(), gb(*m)));
-            ui.add_space(8.0);
-        }
+        let text: Vec<String> = teile.iter().map(|(t, m)| format!("{}: {} GB", t.name(), gb(*m))).collect();
+        balken.on_hover_text(format!("{}\n\nDie senkrechte Linie zeigt den freien Platz.", text.join("\n")));
+        hinweis(ui, format!("braucht {} von {} GB frei", gb(bedarf), gb(frei)));
     });
-}
-
-/// Farbe mit ihrer Bedeutung dahinter. In einem Stueck gezeichnet, sonst trennt sie der Zeilenumbruch.
-fn farbfeld(ui: &mut egui::Ui, farbe: Color32, text: &str) {
-    const FELD: f32 = 10.0;
-    const LUECKE: f32 = 5.0;
-    let galley = ui.painter().layout_no_wrap(text.into(), egui::TextStyle::Small.resolve(ui.style()), farben(ui).text_leise);
-    let groesse = galley.size() + Vec2::new(FELD + LUECKE, 0.0);
-    let (rect, r) = ui.allocate_exact_size(groesse, egui::Sense::hover());
-    let feld = egui::Rect::from_center_size(rect.left_center() + Vec2::new(FELD / 2.0, 0.0), Vec2::splat(FELD));
-    ui.painter().rect_filled(feld, 3.0, farbe);
-    ui.painter().galley(rect.left_top() + Vec2::new(FELD + LUECKE, 0.0), galley, farbe);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
 // ---------------------------------------------------------------- Eingaben

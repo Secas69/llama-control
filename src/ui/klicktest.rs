@@ -88,11 +88,12 @@ fn profile(p: &mut Probe, ordner: &Path) {
     assert!(datei("Lange Texte").exists() && !p.sichtbar("Anlegen"));
     assert_eq!(p.app.profil.name, "Lange Texte");
 
-    p.klick("Denken");
+    p.klick("Weitere Einstellungen");
+    p.klick("vor der Antwort nachdenken");
     assert!(!p.app.profil.denken && p.sichtbar("geändert"));
     p.klick("Verwerfen");
     assert!(p.app.profil.denken && !p.sichtbar("geändert"));
-    p.klick("Denken");
+    p.klick("vor der Antwort nachdenken");
     p.klick("f16");
     p.klick("Speichern");
     let m = p.app.modell().unwrap().clone();
@@ -177,16 +178,18 @@ fn einstellungen(p: &mut Probe) {
     assert!(!p.sichtbar("Hilfe: Kontext"));
     p.klick("Hilfe und Einführungen zeigen");
     assert!(p.sichtbar("Hilfe: Kontext") && p.sichtbar("Verstanden"));
+    p.klick("Einstellungen");
     p.klick_liste("30 Minuten", "1 Stunde");
     assert_eq!(konfig::einstellungen_laden().entladen_nach_min, 60);
     p.klick("Websuche im Chat");
     assert!(konfig::einstellungen_laden().websuche);
-    p.klick_liste("aus", "nur ein Ordner");
+    assert!(!p.sichtbar("Arbeitsordner"));
+    p.klick("Nur Arbeitsordner");
     assert_eq!(konfig::einstellungen_laden().dateien, "ordner");
-    assert!(p.sichtbar("…\\arbeitsordner") && p.sichtbar("Anderen Arbeitsordner wählen"));
-    p.klick_liste("nur ein Ordner", "überall lesen");
+    assert!(p.sichtbar("Der Agent verlässt diesen Ordner nicht. Er liest und schreibt nur dort."));
+    p.klick("Überall lesen");
     assert_eq!(konfig::einstellungen_laden().dateien, "lesen");
-    assert!(p.sichtbar("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."));
+    assert!(p.sichtbar("Mit der Websuche zusammen könnten Inhalte gelesener Dateien nach außen gelangen."));
     p.klick("Bei Anfragen laden");
     assert!(!konfig::einstellungen_laden().auto_wechsel);
 }
@@ -199,7 +202,7 @@ fn litellm_formulare(p: &mut Probe, ordner: &Path) {
     std::fs::write(exe, "").unwrap();
     p.ruhe();
 
-    p.klick("Schlüssel");
+    p.klick("Anbieter");
     p.klick("Schlüssel hinzufügen");
     p.klick("NAME_DES_SCHLUESSELS");
     p.tippen("MEIN_KEY");
@@ -207,6 +210,7 @@ fn litellm_formulare(p: &mut Probe, ordner: &Path) {
     p.tippen("geheim");
     p.klick("Anzeigen");
     // ein anderer Reiter darf das Ungespeicherte nicht verlieren
+    p.klick("Übersicht");
     p.klick("Anbieter");
     p.klick("Anbieter hinzufügen");
     assert!(p.sichtbar("nicht gespeichert"));
@@ -228,8 +232,9 @@ fn litellm_formulare(p: &mut Probe, ordner: &Path) {
     assert_eq!(namen, [Some("lokal/alpha-x".into()), None, None], "die Vorgabe wird nicht gespeichert");
     p.klick("Verbrauch");
     assert!(p.sichtbar("Noch keine Anfragen in diesem Zeitraum"));
+    p.app.dienste.reiter_waehlen(super::dienste::Dienst::LiteLLM, 4); // „Protokoll“ heisst auch der Knopf unten
+    p.ruhe();
     p.klick("config.yaml");
-    p.klick("Protokoll");
 }
 
 fn comfy_formulare(p: &mut Probe) {

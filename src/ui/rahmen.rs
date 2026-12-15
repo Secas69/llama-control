@@ -72,14 +72,14 @@ impl App {
             (false, true) => stand(Ton::Aus, "gestoppt", update),
             (false, false) => ReiterStand { ton: None, text: "nicht installiert".into(), update: None },
         };
-        let llamacpp = ReiterStand { ton: None, text: self.llamacpp.version(), update: self.llamacpp.update() };
+        let llamacpp = ReiterStand { ton: None, text: format!("llama.cpp {}", self.llamacpp.version()), update: self.llamacpp.update() };
         let litellm = dienst(litellm::pid().is_some(), litellm::eingerichtet(), self.dienste.litellm.update());
         let comfy = dienst(self.dienste.comfy.laeuft(), comfy::eingerichtet(), self.dienste.comfy.update());
         [
             (Ansicht::Modelle, modell),
-            (Ansicht::LlamaCpp, llamacpp),
             (Ansicht::Dienst(Dienst::LiteLLM), litellm),
             (Ansicht::Dienst(Dienst::ComfyUI), comfy),
+            (Ansicht::Einstellungen, llamacpp),
         ]
     }
 

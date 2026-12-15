@@ -38,13 +38,12 @@ const MOTIVE: &[Motiv] = &[
     Motiv { name: "1_modelle", ..MOTIV },
     Motiv { name: "2_modelle_laeuft", laeuft: true, ..MOTIV },
     Motiv { name: "3_modelle_hell", laeuft: true, dunkel: false, ..MOTIV },
-    Motiv { name: "4_llamacpp", ansicht: Ansicht::LlamaCpp, ..MOTIV },
+    Motiv { name: "4_einstellungen", ansicht: Ansicht::Einstellungen, ..MOTIV },
     Motiv { name: "5_litellm_uebersicht", ..LITELLM },
     Motiv { name: "6_litellm_modelle", nr: 1, ..LITELLM },
-    Motiv { name: "14_litellm_verbrauch", nr: 2, ..LITELLM },
-    Motiv { name: "15_litellm_verbrauch_hell", nr: 2, dunkel: false, ..LITELLM },
-    Motiv { name: "7_litellm_anbieter", nr: 3, ..LITELLM },
-    Motiv { name: "8_litellm_schluessel", nr: 4, ..LITELLM },
+    Motiv { name: "14_litellm_verbrauch", nr: 3, ..LITELLM },
+    Motiv { name: "15_litellm_verbrauch_hell", nr: 3, dunkel: false, ..LITELLM },
+    Motiv { name: "7_litellm_anbieter", nr: 2, ..LITELLM },
     Motiv { name: "9_comfy_uebersicht", ..COMFY },
     Motiv { name: "10_comfy_bildmodelle", nr: 1, ..COMFY },
     Motiv { name: "19_comfy_startoptionen", nr: 2, ..COMFY },
@@ -53,8 +52,8 @@ const MOTIVE: &[Motiv] = &[
     Motiv { name: "20_neues_profil", dialog: Some(|| Dialog::NeuesProfil("Lange Texte".into())), ..MOTIV },
     Motiv { name: "21_profil_loeschen", dunkel: false, dialog: Some(|| Dialog::ProfilLoeschen), ..MOTIV },
     Motiv { name: "17_klick_info_profil", klick: Some((368.0, 176.0)), ..MOTIV },
-    Motiv { name: "18_klick_klappkarte", klick: Some((600.0, 503.0)), ..MOTIV },
-    Motiv { name: "13_protokoll", nr: 5, ..LITELLM },
+    Motiv { name: "18_klick_klappkarte", klick: Some((413.0, 487.0)), ..MOTIV },
+    Motiv { name: "13_protokoll", nr: 4, ..LITELLM },
     Motiv { name: "11_litellm_modelle_hell", nr: 1, dunkel: false, ..LITELLM },
 ];
 
@@ -180,7 +179,7 @@ impl App {
                 // ungespeicherte Aenderung, damit „Speichern“ zu sehen ist
                 self.profil.kontext = self.profil_gespeichert.kontext + if m.nr > 0 { 1024 } else { 0 };
             }
-            Ansicht::LlamaCpp => {}
+            Ansicht::Einstellungen => {}
         }
     }
 }

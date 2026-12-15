@@ -102,7 +102,7 @@ pub fn einrichten(v: &Vorgang, z: &Geteilt) -> Ergebnis {
     if !eingerichtet() {
         return Err("LiteLLM ist nach der Installation nicht zu finden, siehe Protokoll.".into());
     }
-    Ok(format!("LiteLLM {version} ist installiert. Der Zugangsschlüssel steht im Reiter „Schlüssel“."))
+    Ok(format!("LiteLLM {version} ist installiert. Der Zugangsschlüssel steht im Reiter „Anbieter“."))
 }
 
 /// uv vom PC nehmen oder von GitHub laden

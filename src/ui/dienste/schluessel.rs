@@ -1,4 +1,4 @@
-//! Reiter „Schlüssel“ von LiteLLM: je Schluessel eine Karte.
+//! Schluessel im Reiter „Anbieter“ von LiteLLM: je Schluessel eine Karte.
 
 use super::Dienste;
 use super::entwuerfe::Schluessel;
@@ -9,6 +9,7 @@ use eframe::egui;
 
 impl Dienste {
     pub(super) fn schluessel(&mut self, ui: &mut egui::Ui) {
+        titel_einfach(ui, "Schlüssel");
         hinweis(
             ui,
             "Schlüssel liegen nur auf diesem PC, in der .env im LiteLLM-Ordner. Gibt es eine gleichnamige Windows-Variable, gilt diese.",

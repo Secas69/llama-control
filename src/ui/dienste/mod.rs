@@ -36,11 +36,9 @@ enum Reiter {
     Modelle,
     Verbrauch,
     Anbieter,
-    Schluessel,
     Bildmodelle,
     Startoptionen,
     Protokoll,
-    Konfiguration,
 }
 
 impl Dienst {
@@ -54,7 +52,7 @@ impl Dienst {
     fn reiter(self) -> &'static [Reiter] {
         use Reiter::*;
         match self {
-            Dienst::LiteLLM => &[Uebersicht, Modelle, Verbrauch, Anbieter, Schluessel, Protokoll, Konfiguration],
+            Dienst::LiteLLM => &[Uebersicht, Modelle, Anbieter, Verbrauch, Protokoll],
             Dienst::ComfyUI => &[Uebersicht, Bildmodelle, Startoptionen, Protokoll],
         }
     }
@@ -67,11 +65,9 @@ impl Reiter {
             Reiter::Modelle => "Modelle",
             Reiter::Verbrauch => "Verbrauch",
             Reiter::Anbieter => "Anbieter",
-            Reiter::Schluessel => "Schlüssel",
             Reiter::Bildmodelle => "Bildmodelle",
             Reiter::Startoptionen => "Startoptionen",
             Reiter::Protokoll => "Protokoll",
-            Reiter::Konfiguration => "config.yaml",
         }
     }
 }
@@ -136,18 +132,21 @@ impl Dienste {
             match (self.reiter, dienst) {
                 (Reiter::Uebersicht, Dienst::LiteLLM) => self.litellm_uebersicht(ui, einst),
                 (Reiter::Uebersicht, Dienst::ComfyUI) => self.comfy_uebersicht(ui),
-                (Reiter::Protokoll, Dienst::LiteLLM) => self.protokoll(ui, &proxy::log_pfad()),
+                (Reiter::Protokoll, Dienst::LiteLLM) => {
+                    self.protokoll(ui, &proxy::log_pfad());
+                    klappkarte(ui, "config.yaml", "von Llama Control erzeugt, nur zum Lesen", false, |ui| {
+                        nur_lesen(ui, &std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
+                    });
+                }
                 (Reiter::Protokoll, Dienst::ComfyUI) => self.protokoll(ui, &comfyui::log_pfad()),
                 (Reiter::Modelle, _) => self.modelle(ui),
                 (Reiter::Verbrauch, _) => self.verbrauch(ui),
-                (Reiter::Anbieter, _) => self.anbieter(ui),
-                (Reiter::Schluessel, _) => self.schluessel(ui),
+                (Reiter::Anbieter, _) => {
+                    self.anbieter(ui);
+                    karte(ui, |ui| self.schluessel(ui));
+                }
                 (Reiter::Bildmodelle, _) => self.bildmodelle(ui),
                 (Reiter::Startoptionen, _) => self.startoptionen(ui),
-                (Reiter::Konfiguration, _) => {
-                    hinweis(ui, "Von Llama Control erzeugt, nur zum Lesen. Ändern geht über „Modelle“, „Anbieter“ und „Schlüssel“.");
-                    nur_lesen(ui, &std::fs::read_to_string(proxy::config_pfad()).unwrap_or_default(), false);
-                }
             }
             ui.add_space(12.0);
         });

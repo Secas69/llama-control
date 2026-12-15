@@ -10,6 +10,7 @@ pub mod bilder;
 mod dialoge;
 mod dienste;
 mod einrichtung;
+mod einstellungen;
 mod elemente;
 mod hilfe;
 #[cfg(test)]
@@ -44,16 +45,16 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ansicht {
     Modelle,
-    LlamaCpp,
     Dienst(Dienst),
+    Einstellungen,
 }
 
 impl Ansicht {
     fn name(self) -> &'static str {
         match self {
             Ansicht::Modelle => "Modelle",
-            Ansicht::LlamaCpp => "llama.cpp",
             Ansicht::Dienst(d) => d.name(),
+            Ansicht::Einstellungen => "Einstellungen",
         }
     }
 }
@@ -334,10 +335,10 @@ impl App {
                 self.neue_modelle_karte(ui);
                 self.modellansicht(ui, &zustand);
             }
-            Ansicht::LlamaCpp => {
+            Ansicht::Einstellungen => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    self.einfuehrung(ui);
-                    self.llamacpp.zeigen(ui);
+                    self.einstellungen(ui);
+                    ui.add_space(12.0);
                 });
             }
             Ansicht::Dienst(d) => {
