@@ -186,8 +186,11 @@ fn einstellungen(p: &mut Probe) {
     p.klick("Hilfe und Einführungen zeigen");
     assert!(p.sichtbar("Hilfe: Kontext") && p.sichtbar("Verstanden"));
     p.klick("Einstellungen");
+    p.klick_liste("30 Minuten", "5 Minuten");
+    assert_eq!(konfig::einstellungen_laden().comfy_entladen_nach_min, 5);
     p.klick_liste("30 Minuten", "1 Stunde");
-    assert_eq!(konfig::einstellungen_laden().entladen_nach_min, 60);
+    let e = konfig::einstellungen_laden();
+    assert_eq!((e.entladen_nach_min, e.comfy_entladen_nach_min), (60, 5), "getrennte Zeiten");
     p.klick("Websuche im Chat");
     assert!(konfig::einstellungen_laden().websuche);
     assert!(!p.sichtbar("Arbeitsordner"));

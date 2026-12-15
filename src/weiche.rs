@@ -128,7 +128,7 @@ fn comfy_ruhezeit(z: &Geteilt) {
     if comfy_beobachten() {
         return;
     }
-    let minuten = konfig::einstellungen_laden().entladen_nach_min as u64;
+    let minuten = konfig::einstellungen_laden().comfy_entladen_nach_min as u64;
     let faellig = sperren(&LETZTES_BILD).is_some_and(|t| minuten > 0 && t.elapsed().as_secs() >= minuten * 60);
     if !faellig {
         return;

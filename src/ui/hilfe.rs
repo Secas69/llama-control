@@ -140,9 +140,14 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "Leg in den Arbeitsordner nur Kopien, denn das Modell kann Dateien dort überschreiben.",
     ),
     (
-        "Entladen nach",
-        "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei. Dasselbe gilt für ComfyUI nach dem letzten Bild, auch wenn du es dort selbst gerechnet hast; ComfyUI läuft dabei weiter.",
+        "Textmodell entladen nach",
+        "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei.",
         "30 Minuten.",
+    ),
+    (
+        "ComfyUI entladen nach",
+        "So lange nach dem letzten Bild behält ComfyUI sein Modell auf der Grafikkarte, auch wenn du das Bild im Browser gerechnet hast. ComfyUI selbst läuft danach weiter, nur das nächste Bild dauert etwas länger. Startest du ein Textmodell, macht ComfyUI in jedem Fall vorher Platz.",
+        "30 Minuten; kürzer, wenn du nebenher spielst.",
     ),
     // ---- LiteLLM
     (

@@ -104,13 +104,19 @@ impl App {
             }
             hilfe::info(ui, "Bei Anfragen laden");
         });
-        zeile(ui, "Entladen nach", |ui| {
-            let wahl = [(0, "nie"), (10, "10 Minuten"), (30, "30 Minuten"), (60, "1 Stunde"), (180, "3 Stunden")];
-            let mut min = self.einst.entladen_nach_min;
-            let anzeige = wahl.iter().find(|w| w.0 == min).map_or_else(|| format!("{min} Minuten"), |w| w.1.to_string());
-            if klappliste(ui, "entladen", 150.0, &mut min, &anzeige, wahl.map(|(w, text)| (w, text.to_string()))) {
-                self.einstellen(|e| e.entladen_nach_min = min);
-            }
-        });
+        if let Some(min) = entladezeit(ui, "Textmodell entladen nach", self.einst.entladen_nach_min) {
+            self.einstellen(|e| e.entladen_nach_min = min);
+        }
+        if let Some(min) = entladezeit(ui, "ComfyUI entladen nach", self.einst.comfy_entladen_nach_min) {
+            self.einstellen(|e| e.comfy_entladen_nach_min = min);
+        }
     }
+}
+
+/// Auswahl der Ruhezeit in Minuten; Some, wenn eine andere gewaehlt wurde
+fn entladezeit(ui: &mut egui::Ui, name: &str, mut min: u32) -> Option<u32> {
+    let wahl = [(0, "nie"), (5, "5 Minuten"), (10, "10 Minuten"), (30, "30 Minuten"), (60, "1 Stunde"), (180, "3 Stunden")];
+    let anzeige = wahl.iter().find(|w| w.0 == min).map_or_else(|| format!("{min} Minuten"), |w| w.1.to_string());
+    let eintraege = wahl.map(|(w, text)| (w, text.to_string()));
+    zeile(ui, name, |ui| klappliste(ui, name, 150.0, &mut min, &anzeige, eintraege)).then_some(min)
 }

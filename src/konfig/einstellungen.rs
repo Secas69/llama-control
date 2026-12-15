@@ -19,6 +19,8 @@ pub struct Einstellungen {
     pub auto_wechsel: bool,
     /// Modell nach so vielen Minuten ohne Anfrage entladen; 0 = nie
     pub entladen_nach_min: u32,
+    /// dasselbe fuer ComfyUI, gezaehlt ab dem letzten Bild; 0 = nie
+    pub comfy_entladen_nach_min: u32,
     /// llama-server mit Websuche starten; die Suchanfragen gehen an Exa
     pub websuche: bool,
     /// Der Chat kann Bilder malen lassen (ComfyUI)
@@ -53,6 +55,7 @@ impl Default for Einstellungen {
             weiche_port: 8098,
             auto_wechsel: true,
             entladen_nach_min: 30,
+            comfy_entladen_nach_min: 30,
             websuche: false,
             bilder_chat: false,
             bilder_chat_modell: String::new(),

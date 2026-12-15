@@ -71,9 +71,9 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   Grafikkarte, schläft das Textmodell dafür ein (`--sleep-idle-seconds`). Ab Werk aus.
 - **Websuche im Chat:** Der Schalter links gibt dem Chat im Browser die Suche von Exa, ohne Konto und ohne Einrichtung. Ab Werk
   aus, denn die Suchanfragen verlassen den PC. llama-server startet dafür `LlamaControl.exe --websuche` als MCP-Server.
-- **Entladen bei Ruhe:** Kommt so lange keine Anfrage wie unter „Entladen nach“ eingestellt (Standard 30 Minuten), wird das
+- **Entladen bei Ruhe:** Kommt so lange keine Anfrage wie unter „Textmodell entladen nach“ eingestellt (Standard 30 Minuten), wird das
   Modell entladen. Gezählt werden auch Anfragen direkt an den llama-server (aus `/metrics`). Es betrifft nur Modelle, die
-  diese Steuerung gestartet hat. ComfyUI gibt nach dem letzten Bild ebenso den Grafikspeicher frei.
+  diese Steuerung gestartet hat. ComfyUI hat dafür eine eigene Zeit („ComfyUI entladen nach“), gezählt ab dem letzten Bild.
 - **Verbrauch:** LiteLLM meldet nach jeder Anfrage die Tokenzahlen an die Weiche (`POST /nutzung`, nur mit Schlüssel);
   `nutzung.json` sammelt sie je Tag und Modell, ohne Texte. Anfragen an LiteLLM vorbei fehlen dort.
 - **Live:** Token/s (Prompt, Ausgabe) aus `/metrics`, RAM und GPU je Modell.
