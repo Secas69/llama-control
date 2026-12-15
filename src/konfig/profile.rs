@@ -76,7 +76,7 @@ pub struct Profil {
     pub kv: String,
     pub denken: bool,
     pub ohne_bild: bool,
-    /// auto | gpu | cache
+    /// auto | gpu | cache | cpu
     pub modus: String,
     /// auto | an | aus
     pub mtp: String,

@@ -37,7 +37,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Verteilung",
-        "Wo das Modell liegt. Ganz auf der Grafikkarte ist es am schnellsten. Große MoE-Modelle können ihre „Experten“ im Arbeitsspeicher lassen und nur die gerade wichtigen auf die Grafikkarte holen. Das ist langsamer, läuft dafür aber auch mit weniger Grafikspeicher.",
+        "Wo das Modell liegt. Ganz auf der Grafikkarte ist es am schnellsten. Große MoE-Modelle können ihre „Experten“ im Arbeitsspeicher lassen und nur die gerade wichtigen auf die Grafikkarte holen. Das ist langsamer, läuft dafür aber auch mit weniger Grafikspeicher. „Nur CPU“ lässt die Grafikkarte ganz frei, etwa fürs Spielen; das lohnt sich nur bei kleinen Modellen.",
         "Automatisch.",
     ),
     (

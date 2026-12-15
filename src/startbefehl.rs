@@ -23,10 +23,14 @@ pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, websuche: bo
     }
     // Ganz auf der GPU: ohne mmap laden, sonst bleibt die Modelldatei im RAM eingeblendet.
     // Im Cache-Modus liegen die Experten bewusst eingeblendet im RAM (mmap).
-    let mmap = plan.modus == Modus::Cache || q.ngl < 999;
+    let nur_cpu = plan.modus == Modus::Cpu;
+    let mmap = plan.modus == Modus::Cache || (q.ngl < 999 && !nur_cpu);
     add(&[&"--load-mode", &if mmap { "mmap" } else { "none" }]);
     add(&[&"--cache-ram", &p.cache_ram_mib, &"-lv", &4]);
-    add(&[&"-ngl", &q.ngl, &"--fit", &"off", &"-np", &1, &"-fa", &q.flash]);
+    if nur_cpu {
+        add(&[&"-dev", &"none"]);
+    }
+    add(&[&"-ngl", &if nur_cpu { 0 } else { q.ngl }, &"--fit", &"off", &"-np", &1, &"-fa", &q.flash]);
     add(&[&"-ctk", &p.kv, &"-ctv", &p.kv, &"-c", &p.kontext, &"-b", &q.batch, &"-ub", &q.ubatch]);
     add(&[&"-t", &q.threads, &"-tb", &q.threads_batch]);
     add(&[&"--host", &"127.0.0.1", &"--port", &p.port, &"--alias", &modell.id, &"--jinja", &"--metrics"]);
@@ -89,6 +93,9 @@ mod tests {
         let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();
         assert_eq!(server["mcpServers"]["exa"]["args"][0], "--websuche");
         assert!(!t.contains("--mcp-servers-json"), "{t}");
+
+        let t = text(&p, &Plan { modus: Modus::Cpu, ..Default::default() });
+        assert!(t.contains("--load-mode none") && t.contains("-dev none -ngl 0 --fit off"), "{t}");
 
         p.denken = false;
         let t = text(&p, &Plan { modus: Modus::Cache, cache_mib: 5000.0, mtp_an: true, ..Default::default() });

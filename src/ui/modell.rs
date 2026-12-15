@@ -222,6 +222,7 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
         };
         let verteilung = match plan.modus {
             Modus::Gpu => "alles auf der GPU".into(),
+            Modus::Cpu => "nur CPU, die GPU bleibt frei".into(),
             Modus::Cache => {
                 let anteil = 100.0 * plan.cache_mib / a.experten_mib.max(1.0);
                 format!("Experten-Cache {} GB, etwa {anteil:.0} % der Experten auf der GPU", gb(plan.cache_mib))
@@ -236,9 +237,11 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
             rechts(ui, |ui| hinweis(ui, verteilung));
         });
         let s = &plan.speicher;
-        let gpu = format!("braucht {} GB, frei sind {} von {:.0} GB", gb(plan.gpu_bedarf()), gb(s.gpu_frei), s.gpu_gesamt / 1024.0);
-        speicherort(ui, "GPU", gpu, &plan.gpu, s.gpu_gesamt, s.gpu_frei);
-        kontext_hinweis(ui, plan);
+        if plan.modus != Modus::Cpu {
+            let gpu = format!("braucht {} GB, frei sind {} von {:.0} GB", gb(plan.gpu_bedarf()), gb(s.gpu_frei), s.gpu_gesamt / 1024.0);
+            speicherort(ui, "GPU", gpu, &plan.gpu, s.gpu_gesamt, s.gpu_frei);
+            kontext_hinweis(ui, plan);
+        }
         if !plan.ram.is_empty() {
             let ram = format!("braucht {} GB, frei sind {} GB", gb(plan.ram_bedarf()), gb(s.ram_frei));
             speicherort(ui, "RAM", ram, &plan.ram, s.ram_gesamt, s.ram_frei);
@@ -322,8 +325,8 @@ fn laden(ui: &mut egui::Ui, p: &mut Profil, a: Option<&Analyse>) {
                 .on_hover_text("q8_0 ist der übliche Mittelweg. f16 braucht etwa doppelt so viel Grafikspeicher, q4_0 etwa halb so viel.");
         });
         zeile(ui, "Verteilung", |ui| {
-            let wahl = [("auto", "Automatisch"), ("gpu", "Alles auf GPU"), ("cache", "Experten-Cache")];
-            segmente(ui, &mut p.modus, if a.ist_moe() { &wahl } else { &wahl[..2] });
+            let wahl = [("auto", "Automatisch"), ("gpu", "Nur GPU"), ("cpu", "Nur CPU"), ("cache", "Experten-Cache")];
+            segmente(ui, &mut p.modus, if a.ist_moe() { &wahl } else { &wahl[..3] });
         });
         if a.ist_moe() {
             experten_cache(ui, p, a.experten_mib as u32);

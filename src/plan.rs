@@ -127,11 +127,17 @@ pub enum Modus {
     Gpu,
     /// die Experten im RAM, die gerade gebrauchten in einem Cache auf der GPU
     Cache,
+    /// alles im RAM, der Prozessor rechnet; die GPU bleibt frei
+    Cpu,
 }
 
 impl fmt::Display for Modus {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(if *self == Modus::Cache { "cache" } else { "gpu" })
+        f.write_str(match self {
+            Modus::Gpu => "gpu",
+            Modus::Cache => "cache",
+            Modus::Cpu => "cpu",
+        })
     }
 }
 
@@ -208,7 +214,7 @@ impl Plan {
         let (gpu, ram) = (self.gpu_bedarf(), self.ram_bedarf());
         let (gpu_frei, ram_frei) = (self.speicher.gpu_frei, self.speicher.ram_frei);
         // eingeblendete Experten (mmap) darf Windows verdraengen: nur "knapp", nie "passt nicht"
-        let weich: f64 = self.ram.iter().filter(|t| t.0 == Teil::Experten).map(|t| t.1).sum();
+        let weich: f64 = self.ram.iter().filter(|t| t.0 == Teil::Experten && self.modus == Modus::Cache).map(|t| t.1).sum();
         if gpu > gpu_frei * 1.03 || ram - weich > ram_frei * 1.05 {
             Ampel::Rot
         } else if gpu > gpu_frei || ram > ram_frei * 0.9 {
@@ -242,6 +248,7 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung
     }
 
     plan.modus = match p.modus.as_str() {
+        "cpu" => Modus::Cpu,
         _ if !a.ist_moe() => Modus::Gpu,
         "gpu" => Modus::Gpu,
         "cache" => Modus::Cache,
@@ -264,6 +271,15 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung
             _ => auf_gpu && (p.modus != "auto" || ganz + a.mmproj_mib <= frei),
         };
 
+    if plan.modus == Modus::Cpu {
+        plan.bild_gpu = false;
+        let teile = [(Teil::Dicht, a.dicht_mib), (Teil::Experten, a.experten_mib), (Teil::Kv, neben.kv), (Teil::Rechen, neben.rechen)];
+        plan.ram.extend(teile.into_iter().filter(|(_, mib)| *mib > 0.0));
+        if plan.bild_an {
+            plan.ram.push((Teil::Bild, a.mmproj_mib));
+        }
+        return restliches(plan, a, p);
+    }
     plan.gpu.push((Teil::Dicht, a.dicht_mib));
     let reserve = if auf_gpu {
         if a.ist_moe() {
@@ -287,7 +303,11 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung
         ort.push((Teil::Bild, a.mmproj_mib));
     }
     plan.gpu.push((Teil::Reserve, reserve));
+    restliches(plan, a, p)
+}
 
+/// Was nicht davon abhaengt, wo das Modell liegt: Engram und Trainingskontext
+fn restliches(mut plan: Plan, a: &Analyse, p: &Profil) -> Plan {
     plan.engram = engram_waehlen(&a.engramme, &p.engram).cloned();
     if let Some(e) = &plan.engram {
         let ort = if p.engram_ablage == "ram" { &mut plan.ram } else { &mut plan.ssd };
@@ -408,6 +428,19 @@ mod tests {
         let p = rechnen(65_536, 18_000.0, &alt());
         assert_eq!((p.modus, p.kontext_gpu), (Modus::Cache, 0));
         assert!(p.fehlt_gpu > 2_500.0);
+    }
+
+    #[test]
+    fn nur_prozessor_laesst_die_gpu_frei() {
+        let s = Speicher { gpu_frei: 100.0, gpu_gesamt: 24_576.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
+        let a = Analyse { mmproj_mib: 800.0, hat_mtp: true, ..analyse() };
+        let p = Profil { modus: "cpu".into(), bild_ort: "gpu".into(), ..Default::default() };
+        let plan = planen(&Modell::default(), &a, &p, None, &s);
+        assert_eq!((plan.modus, plan.gpu_bedarf(), plan.bild_gpu, plan.mtp_an), (Modus::Cpu, 0.0, false, false));
+        assert!(plan.ram_bedarf() > 20_300.0 && plan.ampel() != Ampel::Rot);
+        // hier rechnet der Prozessor mit den Experten, sie muessen wirklich in den RAM passen
+        let wenig = planen(&Modell::default(), &a, &p, None, &Speicher { ram_frei: 8_000.0, ..s });
+        assert_eq!(wenig.ampel(), Ampel::Rot);
     }
 
     #[test]

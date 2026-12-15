@@ -57,7 +57,7 @@ Autostart: `Llama Control.lnk` im Autostart-Ordner, startet `LlamaControl.exe --
   Attention-Schichten, Sliding Window (Muster je Schicht, Gemma 3 fest 5:1, Schleifen bei Inkling).
 - **Speicherplan** vor dem Start: gestapelte Balken für GPU, RAM und SSD, Ampel (passt / knapp / passt nicht).
   Werte: Messung vom letzten Start > `kv_kib_je_token` in `modelle.json` > Schätzung aus dem GGUF.
-- **Verteilung:** automatisch, alles auf GPU oder Experten-Cache (`-cmoe --moe-cache-mib`). Die Automatik
+- **Verteilung:** automatisch, nur GPU, nur CPU (Grafikkarte bleibt frei) oder Experten-Cache (`-cmoe --moe-cache-mib`). Die Automatik
   legt lieber den Bildteil auf die CPU, als in den Cache-Modus zu gehen.
 - **Engram-Wahl:** alle Fassungen im Modellordner und in `engram\` (eingebaut IQ4_NL, Q5_1, Q8_0, BF16) mit
   Größe und KLD (Unsloth), dazu Dateien aus `"engram_dateien"` in `modelle.json`; Ablage SSD (`--lazy-mode on`) oder RAM (`off`). Externe Fassung über `--ple`.
