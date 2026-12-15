@@ -245,6 +245,7 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
             titel: "Hier startest du deine Sprachmodelle",
             text: "Ein Sprachmodell ist ein Programm wie ChatGPT, nur läuft es auf deinem eigenen PC. Nichts verlässt dabei deinen Rechner.",
             schritte: &[
+                "Noch kein passendes Modell? Links unten auf „Modelle suchen“ klicken. Dort kannst du auch zwei kleine Modelle zum Ausprobieren herunterladen (0,7 und 1,6 GB).",
                 "Links ein Modell auswählen.",
                 "Im Speicherplan nachsehen, ob es passt.",
                 "Auf „Starten“ klicken und warten, bis der Punkt grün wird. Beim ersten Mal kann das ein bis zwei Minuten dauern.",
