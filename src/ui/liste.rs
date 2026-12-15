@@ -50,6 +50,26 @@ impl App {
             }
             hilfe::info(ui, "Websuche im Chat");
         });
+        ui.horizontal(|ui| {
+            hinweis(ui, "Dateien im Chat");
+            hilfe::info(ui, "Dateien im Chat");
+            let wahl = [("aus", "aus"), ("lesen", "nur lesen"), ("alles", "lesen und ändern")];
+            let mut dateien = self.einst.dateien.clone();
+            let anzeige = wahl.iter().find(|w| w.0 == dateien).map_or("aus", |w| w.1);
+            if klappliste(ui, "dateien", 130.0, &mut dateien, anzeige, wahl.map(|(w, text)| (w.to_string(), text.to_string()))) {
+                self.einstellen(|e| e.dateien = dateien);
+            }
+        });
+        let gefahr = match (self.einst.dateien.as_str(), self.einst.websuche) {
+            ("alles", _) => {
+                Some("Das Modell kann Dateien ändern und Befehle ausführen. Lies jede Nachfrage im Chat, bevor du sie erlaubst.")
+            }
+            ("lesen", true) => Some("Mit der Websuche zusammen könnten Inhalte deiner Dateien nach außen gelangen."),
+            _ => None,
+        };
+        if let Some(text) = gefahr {
+            ui.label(RichText::new(text).small().color(Ton::Warnung.farbe(&farben(ui))));
+        }
         let entladen = ui.horizontal(|ui| {
             hinweis(ui, "Entladen nach");
             hilfe::info(ui, "Entladen nach");

@@ -93,7 +93,7 @@ fn plan_ausgeben(m: &Modell, a: &Analyse, ms: u128, speicher: &Speicher) {
         println!("  Hinweis: {h}");
     }
     let server = llamacpp::server_finden().unwrap_or_default();
-    println!("  {}", startbefehl::als_text(&server, &startbefehl::bauen(m, a, &p, &plan, konfig::einstellungen_laden().websuche)));
+    println!("  {}", startbefehl::als_text(&server, &startbefehl::bauen(m, a, &p, &plan, &konfig::einstellungen_laden())));
 }
 
 /// `--einrichten llama | modelle <Ordner> | litellm | comfy <Ordner> | entpacken <7z> <Ziel>`;

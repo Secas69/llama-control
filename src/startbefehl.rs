@@ -2,14 +2,14 @@
 
 use crate::analyse::Analyse;
 use crate::argumente;
-use crate::konfig::{Modell, Profil};
+use crate::konfig::{Einstellungen, Modell, Profil};
 use crate::plan::{Modus, Plan};
 use crate::websuche;
 use std::fmt::Display;
 use std::path::Path;
 
 /// Argumente fuer llama-server, ohne den Programmnamen
-pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, websuche: bool) -> Vec<String> {
+pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, e: &Einstellungen) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let mut add = |teile: &[&dyn Display]| v.extend(teile.iter().map(|t| t.to_string()));
     let q = &p.parameter;
@@ -61,7 +61,13 @@ pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan, websuche: bo
         add(&[&"--presence-penalty", &o.presence_penalty]);
     }
     add(&[&"--seed", &q.seed, &"-n", &q.n_predict]);
-    if websuche {
+    // Der Chat fragt vor jedem Aufruf, bis man ein Werkzeug dauerhaft erlaubt
+    match e.dateien.as_str() {
+        "lesen" => add(&[&"--tools", &"read_file,file_glob_search,grep_search,get_info"]),
+        "alles" => add(&[&"--tools", &"all"]),
+        _ => {}
+    }
+    if e.websuche {
         add(&[&"--mcp-servers-json", &websuche::fuer_llama_server()]);
     }
     v.extend(argumente::teilen(&p.extra));
@@ -82,17 +88,24 @@ mod tests {
         let modell = Modell { id: "m".into(), datei: r"D:\mein modell.gguf".into(), mmproj: Some("b.gguf".into()), ..Default::default() };
         let mut p = Profil { extra: r#"--x "a b""#.into(), ..Default::default() };
         let a = Analyse { experten_mib: 10_000.0, ..Default::default() };
-        let text = |p: &Profil, plan: &Plan| als_text(Path::new(r"C:\l.exe"), &bauen(&modell, &a, p, plan, false));
+        let text = |p: &Profil, plan: &Plan| als_text(Path::new(r"C:\l.exe"), &bauen(&modell, &a, p, plan, &Einstellungen::default()));
         let t = text(&p, &Plan { bild_an: true, ..Default::default() });
         assert!(t.starts_with(r#""C:\l.exe" -m "D:\mein modell.gguf" --load-mode none --cache-ram 2048"#), "{t}");
         assert!(t.contains("--mmproj b.gguf --no-mmproj-offload --temp 0.8 --top-p 0.95"), "{t}");
         assert!(t.ends_with(r#"--seed -1 -n -1 --x "a b""#), "{t}");
 
-        let mit_suche = bauen(&modell, &a, &p, &Plan::default(), true);
+        let werkzeuge = |dateien: &str| {
+            let e = Einstellungen { dateien: dateien.into(), websuche: true, ..Default::default() };
+            bauen(&modell, &a, &p, &Plan::default(), &e)
+        };
+        let lesen = werkzeuge("lesen").join(" ");
+        assert!(lesen.contains("--tools read_file") && !lesen.contains("write") && !lesen.contains("exec"), "{lesen}");
+        assert!(werkzeuge("alles").join(" ").contains("--tools all"));
+        let mit_suche = werkzeuge("aus");
         let i = mit_suche.iter().position(|t| t == "--mcp-servers-json").unwrap();
         let server: serde_json::Value = serde_json::from_str(&mit_suche[i + 1]).unwrap();
         assert_eq!(server["mcpServers"]["exa"]["args"][0], "--websuche");
-        assert!(!t.contains("--mcp-servers-json"), "{t}");
+        assert!(!t.contains("--mcp-servers-json") && !t.contains("--tools"), "{t}");
 
         let t = text(&p, &Plan { modus: Modus::Cpu, ..Default::default() });
         assert!(t.contains("--load-mode none") && t.contains("-dev none -ngl 0 --fit off"), "{t}");

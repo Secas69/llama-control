@@ -458,7 +458,7 @@ fn erweitert(ui: &mut egui::Ui, p: &mut Profil) {
 fn befehl(ui: &mut egui::Ui, modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) {
     let Some(server) = llamacpp::server_finden() else { return };
     klappkarte(ui, "Befehl", "so wird llama-server gestartet", false, |ui| {
-        let text = startbefehl::als_text(&server, &startbefehl::bauen(modell, a, p, plan, konfig::einstellungen_laden().websuche));
+        let text = startbefehl::als_text(&server, &startbefehl::bauen(modell, a, p, plan, &konfig::einstellungen_laden()));
         ui.add(egui::Label::new(fest(&text)).wrap());
         if knopf(ui, true, None, "Kopieren").clicked() {
             ui.ctx().copy_text(text);

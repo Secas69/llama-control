@@ -270,7 +270,7 @@ impl Kern {
         // jedes Mal frisch lesen (unter 0,1 s), damit geaenderte Dateien sofort gelten
         let analyse = Analyse::lesen(&modell).map_err(|e| format!("Modell nicht lesbar: {e}"))?;
         let plan = plan::planen(&modell, &analyse, &profil, plan::messungen_laden().get(modell_id), &Speicher::jetzt());
-        let argumente = startbefehl::bauen(&modell, &analyse, &profil, &plan, konfig::einstellungen_laden().websuche);
+        let argumente = startbefehl::bauen(&modell, &analyse, &profil, &plan, &konfig::einstellungen_laden());
         let text = startbefehl::als_text(&server, &argumente);
         self.log(format!("Starte {} ({}, Profil {})", modell.anzeige(), plan.modus, profil.name), Art::Ok);
         self.log(&text, Art::Info);

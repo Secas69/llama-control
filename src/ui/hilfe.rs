@@ -130,6 +130,11 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "An, wenn du aktuelle Dinge fragst. Aus, wenn nichts nach außen gehen soll.",
     ),
     (
+        "Dateien im Chat",
+        "Was das Modell im Chat mit Dateien auf deinem PC darf. „Nur lesen“: suchen und lesen. „Lesen und ändern“: auch schreiben und Befehle ausführen. Es gibt keine Grenze auf einen Ordner, es gelten deine eigenen Rechte. Der Chat fragt vor jedem Zugriff, bis du ihn dauerhaft erlaubst. Gilt ab dem nächsten Start des Modells.",
+        "Aus. Zum Programmieren ist OpenCode besser, es arbeitet in einem Projektordner.",
+    ),
+    (
         "Entladen nach",
         "Ein geladenes Modell belegt viel Grafikspeicher, auch wenn es nichts tut. Nach dieser Zeit ohne Anfrage wird es beendet und der Speicher ist wieder frei.",
         "30 Minuten.",

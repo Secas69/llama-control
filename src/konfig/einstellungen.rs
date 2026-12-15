@@ -21,6 +21,8 @@ pub struct Einstellungen {
     pub entladen_nach_min: u32,
     /// llama-server mit Websuche starten; die Suchanfragen gehen an Exa
     pub websuche: bool,
+    /// Was der Chat mit Dateien auf diesem PC darf: aus | lesen | alles (auch schreiben und Befehle ausfuehren)
+    pub dateien: String,
     /// LiteLLM mit der Steuerung starten
     pub litellm: bool,
     pub litellm_port: u16,
@@ -44,6 +46,7 @@ impl Default for Einstellungen {
             auto_wechsel: true,
             entladen_nach_min: 30,
             websuche: false,
+            dateien: "aus".into(),
             litellm: true,
             litellm_port: 4000,
             hilfe: true,
