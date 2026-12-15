@@ -153,7 +153,7 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   - **Übersicht:** Status, Starten/Neu starten/Anhalten, Update (Versionen von PyPI, empfohlen ab 7 Tagen Alter,
     danach Prüfung auf fremde `.pth`-Dateien), Zugang für OpenCode.
   - **Modelle:** Tabellen für lokale Modelle, je Anbieter und Bildmodelle: an/aus, Name in OpenCode, Art
-    (Chat/Embedding/Bild, sonst am Namen erraten), Kontext, Werkzeuge, Denken, Bilder.
+    (Chat/Embedding/Bild, sonst gemeldet oder am Namen erraten), Kontext (meldet der Anbieter, überschreibbar), Werkzeuge, Denken, Bilder.
   - **Anbieter:** Name, Adresse, Schlüssel-Variable, „Modelle automatisch holen“, Vorgaben.
   - **Schlüssel:** je Schlüssel eine Karte mit Quelle (Windows-Variable oder `.env`).
   - **Protokoll** und die erzeugte **config.yaml** (nur lesen).

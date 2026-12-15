@@ -264,7 +264,7 @@ impl Dienste {
                 });
                 zeile(ui, "Modelle", |ui| {
                     *geaendert |= schalter(ui, &mut a.modelle_holen, "automatisch holen").changed();
-                    let anzahl = litellm::geholt(&a.name).len();
+                    let anzahl = litellm::gemeldete(&a.name).len();
                     if anzahl > 0 {
                         hinweis(ui, format!("zuletzt {anzahl} gemeldet"));
                     }
@@ -459,7 +459,7 @@ fn lokales_modell(ui: &mut egui::Ui, m: &mut konfig::Modell) -> bool {
 
 /// Tabelle der Modelle eines Anbieters; true nach einer Aenderung
 fn anbieter_modelle(ui: &mut egui::Ui, a: &mut Anbieter) -> bool {
-    let gemeldet = litellm::geholt(&a.name);
+    let gemeldet = litellm::gemeldete(&a.name);
     let mut ids = gemeldet.clone();
     ids.extend(a.modelle.keys().filter(|k| !gemeldet.contains(k)).cloned());
     ids.sort_by_key(|s| s.to_lowercase());
@@ -472,6 +472,7 @@ fn anbieter_modelle(ui: &mut egui::Ui, a: &mut Anbieter) -> bool {
     tabelle(ui, &format!("anbieter_{}", a.name), &koepfe, |ui| {
         for id in &ids {
             let info = litellm::modell_info(a, id);
+            let angaben = litellm::angaben(&a.name, id);
             let eigen = a.modelle.get(id).cloned().unwrap_or_default();
             let mut neu = eigen.clone();
             let bool_wert = |k: &str| info.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -501,26 +502,19 @@ fn anbieter_modelle(ui: &mut egui::Ui, a: &mut Anbieter) -> bool {
                 }
             });
             if wahl != art {
-                if wahl == litellm::art_raten(id) {
+                let von_selbst = angaben.get("mode").and_then(|v| v.as_str()).unwrap_or_else(|| litellm::art_raten(id));
+                if wahl == von_selbst {
                     neu.remove("mode");
                 } else {
                     neu.insert("mode".into(), json!(wahl));
                 }
             }
-            let mut kontext = info.get("max_input_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32 / 1024;
-            let feld = egui::DragValue::new(&mut kontext)
-                .range(0..=4096)
-                .custom_formatter(|n, _| if n == 0.0 { "–".into() } else { format!("{n:.0}K") })
-                .custom_parser(|t| t.trim_end_matches(['K', 'k']).trim().parse().ok());
-            let r = ui.scope(|ui| {
-                zahl_stil(ui);
-                ui.add_sized([72.0, 32.0], feld)
-            });
-            if r.inner.on_hover_text("0 = unbekannt").changed() {
-                if kontext == 0 {
+            if let Some(k) = kontext_feld(ui, &info, &angaben, eigen.contains_key("max_input_tokens")) {
+                // 0 oder der gemeldete Wert: wieder dem Anbieter folgen
+                if k == 0 || angaben.get("max_input_tokens") == Some(&json!(k)) {
                     neu.remove("max_input_tokens");
                 } else {
-                    neu.insert("max_input_tokens".into(), json!(kontext * 1024));
+                    neu.insert("max_input_tokens".into(), json!(k));
                 }
             }
             let faehigkeiten =
@@ -549,6 +543,54 @@ fn anbieter_modelle(ui: &mut egui::Ui, a: &mut Anbieter) -> bool {
     geaendert
 }
 
+/// Kontext in Token, angezeigt als „256K“; blass, solange er vom Anbieter kommt. Gibt den neuen Wert nach einer Aenderung.
+fn kontext_feld(ui: &mut egui::Ui, info: &serde_json::Map<String, Value>, angaben: &litellm::Angaben, eigen: bool) -> Option<u64> {
+    let mut kontext = info.get("max_input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let feld = egui::DragValue::new(&mut kontext)
+        .range(0..=4_194_304)
+        .speed(1024)
+        .custom_formatter(|n, _| kontext_text(n))
+        .custom_parser(kontext_lesen);
+    let r = ui.scope(|ui| {
+        zahl_stil(ui);
+        if !eigen {
+            ui.set_opacity(0.75);
+        }
+        ui.add_sized([76.0, 32.0], feld)
+    });
+    let herkunft = match (eigen, angaben.contains_key("max_input_tokens")) {
+        (true, true) => "von Hand festgelegt; 0 eingeben, damit wieder die Angabe des Anbieters gilt",
+        (true, false) => "von Hand festgelegt",
+        (false, true) => "vom Anbieter gemeldet",
+        (false, false) => "Der Anbieter nennt keinen Kontext. Du kannst ihn eintragen, z. B. 128K.",
+    };
+    r.inner.on_hover_text(herkunft).changed().then_some(kontext)
+}
+
+fn kontext_text(n: f64) -> String {
+    match n {
+        0.0 => "–".into(),
+        n if n < 1024.0 => format!("{n:.0} T"), // so kleine Werte haben nur Embedding-Modelle
+        n => format!("{:.0}K", n / 1024.0),
+    }
+}
+
+/// „128K“ und „128“ sind 128 * 1024 Token, „128 T“ und grosse Zahlen Token
+fn kontext_lesen(t: &str) -> Option<f64> {
+    let t = t.trim().to_uppercase();
+    if t == "–" || t.is_empty() {
+        return Some(0.0);
+    }
+    if let Some(k) = t.strip_suffix('K') {
+        return k.trim().replace(',', ".").parse::<f64>().ok().map(|k| (k * 1024.0).round());
+    }
+    if let Some(token) = t.strip_suffix('T') {
+        return token.trim().parse().ok();
+    }
+    let n: f64 = t.parse().ok()?;
+    Some(if n < 8192.0 { n * 1024.0 } else { n })
+}
+
 fn schluessel_titel(k: &str, anbieter: &[Anbieter]) -> String {
     if k == litellm::MASTER_KEY {
         return "Zugang zu LiteLLM".into();
@@ -570,4 +612,20 @@ fn env_zeilen() -> Vec<(String, String)> {
     // der Zugang zu LiteLLM zuerst
     zeilen.sort_by_key(|(k, _)| k != litellm::MASTER_KEY);
     zeilen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kontext_bleibt_beim_bearbeiten_gleich() {
+        // ohne Aenderung wieder verlassen: der angezeigte Text muss denselben Wert ergeben
+        for n in [0.0, 128.0, 512.0, 8192.0, 40960.0, 262_144.0] {
+            assert_eq!(kontext_lesen(&kontext_text(n)), Some(n));
+        }
+        assert_eq!(kontext_lesen("128"), Some(131_072.0));
+        assert_eq!(kontext_lesen("200000"), Some(200_000.0));
+        assert_eq!(kontext_lesen("viel"), None);
+    }
 }

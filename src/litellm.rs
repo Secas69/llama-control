@@ -11,14 +11,18 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 static PROZESS: Dienstprozess = Dienstprozess::neu();
 pub const MASTER_KEY: &str = "LITELLM_MASTER_KEY";
-/// zuletzt von den Anbietern geholte Modell-ids (fuer die Tabelle im Fenster)
-static GEHOLT: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+/// Was ein Anbieter ueber ein Modell meldet (model_info-Felder von LiteLLM)
+pub type Angaben = BTreeMap<String, Value>;
+type Gemeldet = BTreeMap<String, BTreeMap<String, Angaben>>;
+/// zuletzt gemeldete Modelle: Anbieter -> Modell-id -> Angaben. Liegt auch auf der Platte, damit die
+/// Modelle nicht verschwinden, wenn ein Anbieter beim Start gerade nicht antwortet.
+static GEMELDET: LazyLock<Mutex<Gemeldet>> = LazyLock::new(|| Mutex::new(konfig::json_laden(&gemeldet_pfad()).unwrap_or_default()));
 /// von Hand gestoppt: Neu einlesen startet LiteLLM dann nicht wieder
 static MANUELL_AUS: AtomicBool = AtomicBool::new(false);
 /// nur ein Neustart zur selben Zeit
@@ -99,11 +103,16 @@ pub fn art_raten(id: &str) -> &'static str {
     }
 }
 
-/// Wirksame model_info eines Anbieter-Modells: Vorgaben, Ausnahmen, erratene Art
+/// Wirksame model_info eines Anbieter-Modells: Vorgaben, dann Angaben des Anbieters, dann eigene Werte
 pub fn modell_info(a: &Anbieter, id: &str) -> serde_json::Map<String, Value> {
+    info_mischen(a, id, &angaben(&a.name, id))
+}
+
+fn info_mischen(a: &Anbieter, id: &str, gemeldet: &Angaben) -> serde_json::Map<String, Value> {
     let mut info: serde_json::Map<String, Value> = a.standard.clone().into_iter().collect();
-    if let Some(extra) = a.modelle.get(id) {
-        info.extend(extra.clone());
+    info.extend(gemeldet.clone());
+    if let Some(eigen) = a.modelle.get(id) {
+        info.extend(eigen.clone());
     }
     info.entry("mode").or_insert(json!(art_raten(id)));
     if info.get("mode").and_then(|m| m.as_str()) != Some("chat") {
@@ -113,6 +122,17 @@ pub fn modell_info(a: &Anbieter, id: &str) -> serde_json::Map<String, Value> {
         }
     }
     info
+}
+
+/// Chat-Modelle ohne brauchbare Ausgabegrenze bekommen ein Viertel des Kontexts, hoechstens 32K.
+/// LiteLLM setzt sonst den ganzen Kontext ein, und Programme wie OpenCode ziehen das vom Platz fuer die Eingabe ab.
+fn ausgabe_begrenzen(info: &mut serde_json::Map<String, Value>) {
+    if info.get("mode").and_then(|m| m.as_str()) == Some("chat")
+        && !info.contains_key("max_output_tokens")
+        && let Some(kontext) = info.get("max_input_tokens").and_then(|k| k.as_u64())
+    {
+        info.insert("max_output_tokens".into(), json!((kontext / 4).min(32_768)));
+    }
 }
 
 /// Kleinbuchstaben, Ziffern, Punkt; alles andere wird zu „-“
@@ -149,9 +169,14 @@ pub fn name_bild(b: &BildModell) -> String {
     if b.litellm_name.trim().is_empty() { format!("bild/{}", kurzname(&b.id)) } else { b.litellm_name.clone() }
 }
 
-/// zuletzt geholte Modelle eines Anbieters
-pub fn geholt(name: &str) -> Vec<String> {
-    GEHOLT.lock().unwrap().get(name).cloned().unwrap_or_default()
+/// ids der zuletzt gemeldeten Modelle eines Anbieters
+pub fn gemeldete(name: &str) -> Vec<String> {
+    GEMELDET.lock().unwrap().get(name).map(|m| m.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// Was der Anbieter ueber dieses Modell gemeldet hat
+pub fn angaben(name: &str, id: &str) -> Angaben {
+    GEMELDET.lock().unwrap().get(name).and_then(|m| m.get(id)).cloned().unwrap_or_default()
 }
 
 pub fn anbieter_speichern(d: &AnbieterDatei) -> Result<(), String> {
@@ -162,17 +187,39 @@ pub fn anbieter_laden() -> AnbieterDatei {
     konfig::json_laden(&anbieter_pfad()).unwrap_or_default()
 }
 
-fn modelle_holen(a: &Anbieter, env: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+fn modelle_holen(a: &Anbieter, env: &BTreeMap<String, String>) -> Result<BTreeMap<String, Angaben>, String> {
     let mut anfrage = netz::agent(Duration::from_secs(15)).get(&format!("{}/models", a.base_url.trim_end_matches('/')));
     if let Some(k) = env.get(&a.schluessel_env) {
         anfrage = anfrage.header("Authorization", &format!("Bearer {k}"));
     }
     let text = anfrage.call().map_err(|e| e.to_string())?.into_body().read_to_string().map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(v.get("data")
-        .and_then(|d| d.as_array())
-        .map(|l| l.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string)).collect())
-        .unwrap_or_default())
+    Ok(modelle_lesen(&v))
+}
+
+/// Modelle aus einer /models-Antwort, mit Kontext und Art, soweit genannt
+fn modelle_lesen(antwort: &Value) -> BTreeMap<String, Angaben> {
+    let liste = antwort.get("data").and_then(|d| d.as_array()).map_or(&[][..], Vec::as_slice);
+    liste
+        .iter()
+        .filter_map(|m| {
+            let zahl = |felder: &[&str]| felder.iter().find_map(|f| m.get(*f)?.as_u64()).filter(|z| *z > 0);
+            let mut a = Angaben::new();
+            // LiteLLM, vLLM, OpenRouter, Groq, LM Studio nennen dasselbe verschieden
+            let kontext = zahl(&["max_input_tokens", "max_model_len", "context_length", "context_window", "max_context_length"]);
+            if let Some(k) = kontext {
+                a.insert("max_input_tokens".into(), json!(k));
+            }
+            // Viele melden hier den ganzen Kontext; das ist keine brauchbare Grenze (siehe ausgabe_begrenzen)
+            if let Some(aus) = zahl(&["max_output_tokens"]).filter(|aus| kontext.is_some_and(|k| *aus < k)) {
+                a.insert("max_output_tokens".into(), json!(aus));
+            }
+            if let Some(art) = m.get("mode").and_then(|x| x.as_str()).filter(|x| ARTEN.iter().any(|(art, _)| art == x)) {
+                a.insert("mode".into(), json!(art));
+            }
+            Some((m.get("id")?.as_str()?.to_string(), a))
+        })
+        .collect()
 }
 
 /// Erzeugt die LiteLLM-Konfiguration (JSON ist gueltiges YAML) und eine Liste von Hinweisen.
@@ -208,16 +255,16 @@ pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
         let mut ids: Vec<String> = a.modelle.keys().cloned().collect();
         if a.modelle_holen {
             match modelle_holen(&a, &env) {
-                Ok(geholt) => {
-                    GEHOLT.lock().unwrap().insert(a.name.clone(), geholt.clone());
-                    for id in geholt {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
+                Ok(neu) => {
+                    let mut alle = GEMELDET.lock().unwrap();
+                    if alle.get(&a.name) != Some(&neu) {
+                        alle.insert(a.name.clone(), neu);
+                        let _ = konfig::json_speichern(&gemeldet_pfad(), &*alle);
                     }
                 }
-                Err(e) => hinweise.push(format!("{}: Modellliste nicht abrufbar ({e}); nur eingetragene Modelle", a.name)),
+                Err(e) => hinweise.push(format!("{}: Modellliste nicht abrufbar ({e}); die zuletzt bekannte gilt weiter", a.name)),
             }
+            ids.extend(gemeldete(&a.name).into_iter().filter(|id| !a.modelle.contains_key(id)));
         }
         ids.sort_by_key(|s| s.to_lowercase());
         for id in ids {
@@ -226,6 +273,7 @@ pub fn konfiguration(weiche_port: u16) -> (Value, Vec<String>) {
                 continue;
             }
             info.remove("litellm_name");
+            ausgabe_begrenzen(&mut info);
             info.entry("description").or_insert(json!(format!("{id} ({})", a.name)));
             // ohne Schluessel irgendeinen Wert mitgeben: LiteLLM sucht sonst nach OPENAI_API_KEY
             let schluessel = if a.schluessel_env.is_empty() { "ohne".into() } else { format!("os.environ/{}", a.schluessel_env) };
@@ -278,6 +326,10 @@ pub fn config_pfad() -> PathBuf {
 
 fn anbieter_pfad() -> PathBuf {
     ordner().join("anbieter.json")
+}
+
+fn gemeldet_pfad() -> PathBuf {
+    ordner().join("gemeldet.json")
 }
 
 pub fn env_pfad() -> PathBuf {
@@ -506,6 +558,40 @@ mod tests {
         let a = Anbieter { standard, ..Default::default() };
         assert_eq!(modell_info(&a, "glm-5.2")["supports_function_calling"], json!(true));
         assert!(!modell_info(&a, "bge-m3").contains_key("supports_function_calling"));
+    }
+
+    #[test]
+    fn angaben_aus_modellliste() {
+        let m = modelle_lesen(&json!({"data": [
+            {"id": "a", "max_input_tokens": 262144, "max_output_tokens": 262144},
+            {"id": "b", "max_model_len": 32768},
+            {"id": "c", "context_length": 128000, "max_output_tokens": 16384, "mode": "chat"},
+            {"id": "d", "mode": "embedding", "max_input_tokens": 8192},
+            {"id": "e", "mode": "responses"},
+        ]}));
+        assert_eq!(m["a"]["max_input_tokens"], 262144);
+        assert!(!m["a"].contains_key("max_output_tokens"), "liesse keinen Platz fuer die Eingabe");
+        assert_eq!(m["b"]["max_input_tokens"], 32768);
+        assert_eq!(m["c"]["max_output_tokens"], 16384);
+        assert_eq!(m["d"]["mode"], "embedding");
+        assert!(m["e"].is_empty(), "unbekannte Art wird geraten");
+        assert!(modelle_lesen(&json!({"error": "x"})).is_empty());
+
+        let begrenzt = |id: &str| {
+            let mut info = info_mischen(&Anbieter::default(), id, &m[id]);
+            ausgabe_begrenzen(&mut info);
+            info.get("max_output_tokens").cloned()
+        };
+        assert_eq!(begrenzt("a"), Some(json!(32768)));
+        assert_eq!(begrenzt("b"), Some(json!(8192)));
+        assert_eq!(begrenzt("c"), Some(json!(16384)), "Angabe des Anbieters bleibt");
+        assert_eq!(begrenzt("d"), None, "nur fuer Chat-Modelle");
+
+        // eigene Werte gehen vor, der Rest kommt vom Anbieter
+        let eigen = [("a".to_string(), [("max_input_tokens".to_string(), json!(65536))].into())].into();
+        let anbieter = Anbieter { modelle: eigen, ..Default::default() };
+        assert_eq!(info_mischen(&anbieter, "a", &m["a"])["max_input_tokens"], 65536);
+        assert_eq!(info_mischen(&anbieter, "b", &m["b"])["max_input_tokens"], 32768);
     }
 
     #[test]
