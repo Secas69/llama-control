@@ -4,7 +4,7 @@
 pub use super::stil::{Ton, farben, symbol};
 
 use super::hilfe;
-use super::stil::{halbfett, symbole};
+use super::stil::{halbfett, rgb, symbole};
 use crate::plan::{Plan, Teil};
 use crate::speicher::gb;
 use crate::vorgang::Vorgang;
@@ -517,13 +517,28 @@ pub fn speicher_anzeige(ui: &mut egui::Ui, name: &str, modell: f64, belegt: f64,
     ));
 }
 
-/// Bedarf als Balken, dahinter die Zahlen; die Linie zeigt, wie viel frei ist. Die Teile stehen im Hinweis.
-pub fn speicherbalken(ui: &mut egui::Ui, name: &str, teile: &[(Teil, f64)], gesamt: f64, frei: f64, ton: Ton) {
-    const HOEHE: f32 = 8.0;
+fn teil_farbe(t: Teil) -> Color32 {
+    match t {
+        Teil::Dicht => rgb(0xE8906F),
+        Teil::Experten => rgb(0xC4623F),
+        Teil::Cache => rgb(0xD97757),
+        Teil::Kv => rgb(0x5B8DD6),
+        Teil::Rechen => rgb(0x8F76C9),
+        Teil::Bild => rgb(0x4FA89A),
+        Teil::Reserve => rgb(0x85858F),
+        Teil::Engram => rgb(0xC9A23F),
+    }
+}
+
+/// Bedarf als Balken in den Farben seiner Teile, dahinter die Summe, darunter die Legende; die Linie zeigt, wie viel frei ist
+pub fn speicherbalken(ui: &mut egui::Ui, name: &str, teile: &[(Teil, f64)], gesamt: f64, frei: f64) {
+    const HOEHE: f32 = 12.0;
+    /// Platz fuer den Namen; Balken und Legende beginnen dahinter
+    const EINZUG: f32 = 36.0;
     let f = farben(ui);
     let bedarf = Plan::summe(teile);
     ui.horizontal(|ui| {
-        let (platz, _) = ui.allocate_exact_size(Vec2::new(36.0, 24.0), egui::Sense::hover());
+        let (platz, _) = ui.allocate_exact_size(Vec2::new(EINZUG, 24.0), egui::Sense::hover());
         ui.painter().text(platz.left_center(), egui::Align2::LEFT_CENTER, name, FontId::new(14.0, halbfett()), f.text);
         let breite = (ui.available_width() - 220.0).max(100.0);
         let (platz, balken) = ui.allocate_exact_size(Vec2::new(breite, 24.0), egui::Sense::hover());
@@ -532,15 +547,39 @@ pub fn speicherbalken(ui: &mut egui::Ui, name: &str, teile: &[(Teil, f64)], gesa
         let anteil = |mib: f64| (mib / skala).clamp(0.0, 1.0) as f32 * breite;
         let p = ui.painter();
         p.rect_filled(rect, 4.0, f.erhoben);
-        let farbe = if ton == Ton::Gut { f.akzent } else { ton.farbe(&f) };
-        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(anteil(bedarf), HOEHE)), 4.0, farbe);
+        let mut x = rect.left();
+        for (i, (t, mib)) in teile.iter().enumerate().filter(|(_, (_, mib))| anteil(*mib) >= 0.5) {
+            let stueck = egui::Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new((anteil(*mib) - 2.0).max(1.0), HOEHE));
+            let links = if i == 0 { 4 } else { 1 };
+            p.rect_filled(stueck, egui::CornerRadius { nw: links, sw: links, ne: 1, se: 1 }, teil_farbe(*t));
+            x += anteil(*mib);
+        }
         if frei > 0.0 && frei < skala {
             p.vline(rect.left() + anteil(frei), rect.y_range().expand(4.0), Stroke::new(2.0, f.text));
         }
-        let text: Vec<String> = teile.iter().map(|(t, m)| format!("{}: {} GB", t.name(), gb(*m))).collect();
-        balken.on_hover_text(format!("{}\n\nDie senkrechte Linie zeigt den freien Platz.", text.join("\n")));
-        hinweis(ui, format!("braucht {} von {} GB frei", gb(bedarf), gb(frei)));
+        balken.on_hover_text("Die senkrechte Linie zeigt den freien Platz.");
+        hinweis(ui, format!("braucht {} GB, frei {} GB", gb(bedarf), gb(frei)));
     });
+    marken(ui, |ui| {
+        ui.add_space(EINZUG + 8.0);
+        for (t, mib) in teile {
+            farbfeld(ui, teil_farbe(*t), &format!("{} {}", t.name(), gb(*mib)));
+            ui.add_space(8.0);
+        }
+    });
+}
+
+/// Farbe mit ihrer Bedeutung dahinter. In einem Stueck gezeichnet, sonst trennt sie der Zeilenumbruch.
+fn farbfeld(ui: &mut egui::Ui, farbe: Color32, text: &str) {
+    const FELD: f32 = 10.0;
+    const LUECKE: f32 = 5.0;
+    let galley = ui.painter().layout_no_wrap(text.into(), egui::TextStyle::Small.resolve(ui.style()), farben(ui).text_leise);
+    let groesse = galley.size() + Vec2::new(FELD + LUECKE, 0.0);
+    let (rect, r) = ui.allocate_exact_size(groesse, egui::Sense::hover());
+    let feld = egui::Rect::from_center_size(rect.left_center() + Vec2::new(FELD / 2.0, 0.0), Vec2::splat(FELD));
+    ui.painter().rect_filled(feld, 3.0, farbe);
+    ui.painter().galley(rect.left_top() + Vec2::new(FELD + LUECKE, 0.0), galley, farbe);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
 // ---------------------------------------------------------------- Eingaben

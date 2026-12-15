@@ -222,10 +222,10 @@ fn speicherplan(ui: &mut egui::Ui, plan: &Plan, a: &Analyse) {
         });
         let s = &plan.speicher;
         if plan.modus != Modus::Cpu {
-            speicherbalken(ui, "GPU", &plan.gpu, s.gpu_gesamt, s.gpu_frei, ton);
+            speicherbalken(ui, "GPU", &plan.gpu, s.gpu_gesamt, s.gpu_frei);
         }
         if !plan.ram.is_empty() {
-            speicherbalken(ui, "RAM", &plan.ram, s.ram_gesamt, s.ram_frei, ton);
+            speicherbalken(ui, "RAM", &plan.ram, s.ram_gesamt, s.ram_frei);
         }
         if plan.ampel() != Ampel::Gruen && plan.modus != Modus::Cpu {
             kontext_hinweis(ui, plan);
