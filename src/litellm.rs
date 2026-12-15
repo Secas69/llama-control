@@ -365,6 +365,18 @@ pub struct Version {
     pub alter_tage: i64,
 }
 
+/// so lange muss eine Version auf PyPI liegen, bevor sie empfohlen wird
+pub const MINDESTALTER_TAGE: i64 = 7;
+
+/// Hoechste Version, die alt genug ist. Nicht die juengste: Nachbesserungen alter Reihen erscheinen oft spaeter.
+pub fn empfohlen(liste: &[Version]) -> Option<&Version> {
+    liste.iter().filter(|v| v.alter_tage >= MINDESTALTER_TAGE).max_by_key(|v| versions_schluessel(&v.nummer))
+}
+
+pub fn ist_neuer(a: &str, als: &str) -> bool {
+    versions_schluessel(a) > versions_schluessel(als)
+}
+
 /// Stabile Versionen von PyPI, neueste zuerst
 pub fn versionen() -> Result<Vec<Version>, String> {
     let text = netz::agent(Duration::from_secs(30))
@@ -494,6 +506,15 @@ mod tests {
         let a = Anbieter { standard, ..Default::default() };
         assert_eq!(modell_info(&a, "glm-5.2")["supports_function_calling"], json!(true));
         assert!(!modell_info(&a, "bge-m3").contains_key("supports_function_calling"));
+    }
+
+    #[test]
+    fn empfohlene_version() {
+        let v = |nummer: &str, alter_tage| Version { nummer: nummer.into(), datum: String::new(), alter_tage };
+        let liste = [v("1.120.0", 2), v("1.99.9", 8), v("1.112.3", 9), v("1.112.1", 30)];
+        assert_eq!(empfohlen(&liste).unwrap().nummer, "1.112.3");
+        assert!(ist_neuer("1.112.3", "1.99.9"));
+        assert!(!ist_neuer("1.112.3", "1.112.3"));
     }
 
     #[test]

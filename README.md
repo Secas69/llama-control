@@ -11,7 +11,8 @@ Bis 13.12.2026 hieß das Werkzeug **Qwen4-Server**.
 Modell wechseln, Mit Windows starten, Dunkler Modus, Beenden. Linksklick öffnet das Fenster.
 Eine zweite Instanz holt nur das Fenster der ersten nach vorn.
 
-Das Fenster hat oben drei Reiter: **Modelle**, **LiteLLM** und **ComfyUI**. Darunter steht der Zustand von
+Das Fenster hat oben vier Reiter: **Modelle**, **llama.cpp** (Version und Update), **LiteLLM** und **ComfyUI**.
+Nach neuen Versionen von llama.cpp und LiteLLM sieht es beim Start und einmal am Tag; ein Punkt am Reiter zeigt sie an. Darunter steht der Zustand von
 llama.cpp, LiteLLM und ComfyUI nebeneinander.
 
 Ist Port 8099 schon belegt (etwa von einer zweiten, alten Steuerung), zeigt Llama Control das unten rechts an.
@@ -101,7 +102,7 @@ Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Pla
 - `src\litellm.rs` LiteLLM: Konfiguration, Start/Stopp, Update
 - `src\comfy.rs` ComfyUI: Bildmodelle, Start/Stopp, Bilder rechnen
 - `src\prozess.rs` Dienste unsichtbar starten und an die Steuerung binden
-- `src\ui\` Fenster (egui): `mod` Rahmen, `modell` Modellansicht, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
+- `src\ui\` Fenster (egui): `mod` Rahmen, `modell` Modellansicht, `llamacpp` Update, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
 - `src\tray.rs` Infobereich mit eigener Nachrichtenschleife
 - `src\api.rs` Steuer-API 8099 (`/status`, `/modelle`, `/protokoll`, `/wechsel`, `/start`, `/stopp`, `/neustart`, `/fenster`)
 - `src\mcp.rs` MCP-Server (stdio)

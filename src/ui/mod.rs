@@ -1,28 +1,37 @@
 //! Oberflaeche (egui): Rahmen mit Kopf, Modellliste und Fuss. Der Inhalt liegt in
-//! `modell` (ein Modell), `dienste` (LiteLLM, ComfyUI) und `dialoge`.
+//! `modell` (ein Modell), `llamacpp` (Version und Update), `dienste` (LiteLLM, ComfyUI) und `dialoge`.
 
 mod dialoge;
 mod dienste;
 mod elemente;
+mod llamacpp;
 mod modell;
 
-use self::dialoge::UpdateZustand;
 use self::dienste::{Dienst, Dienste};
 use self::elemente::*;
+use self::llamacpp::LlamaCpp;
 use crate::api::UiWunsch;
 use crate::kern::{self, Art, Befehl, Geteilt, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
 use crate::plan::{self, Analyse, EngramFassung, Messung, Plan, Teil, Umgebung};
-use crate::{comfy, litellm, system, updater, weiche};
+use crate::{comfy, litellm, system, weiche};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 type AnalyseErgebnis = Result<(Analyse, Vec<EngramFassung>), String>;
+
+/// Hauptreiter im Kopf
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ansicht {
+    Modelle,
+    LlamaCpp,
+    Dienst(Dienst),
+}
 
 pub struct App {
     z: Geteilt,
@@ -45,17 +54,14 @@ pub struct App {
     neu_name: Option<String>,
     loeschen_frage: bool,
     bibliothek: Option<Vec<(PathBuf, bool)>>,
-    update_offen: bool,
-    update: Arc<Mutex<UpdateZustand>>,
-    build: Arc<Mutex<Option<u32>>>,
     meldung: Option<(String, Instant)>,
     protokoll_offen: bool,
     /// >0: unsichtbar gestartet, nach dem ersten Bild ausblenden
     verstecken_nach: u8,
     /// Fenster liegt noch ausserhalb des Bildschirms (versteckter Start)
     ausserhalb: bool,
-    /// Some = Ansicht „Dienste“ statt Modell
-    dienst: Option<Dienst>,
+    ansicht: Ansicht,
+    llamacpp: LlamaCpp,
     dienste: Dienste,
 }
 
@@ -74,11 +80,8 @@ impl App {
         let daten = konfig::modelle_laden();
         let gewaehlt = einst.modell.as_ref().and_then(|id| daten.modelle.iter().position(|m| &m.id == id)).unwrap_or(0);
         let (analyse_tx, analyse_rx) = channel();
-        let build = Arc::new(Mutex::new(None));
-        {
-            let b = build.clone();
-            std::thread::spawn(move || *b.lock().unwrap() = updater::lokaler_build());
-        }
+        let llamacpp = LlamaCpp::neu(z.clone(), kern.clone());
+        let dienste = Dienste::neu(&z);
         let mut app = App {
             z,
             kern,
@@ -100,15 +103,13 @@ impl App {
             neu_name: None,
             loeschen_frage: false,
             bibliothek: None,
-            update_offen: false,
-            update: Arc::new(Mutex::new(UpdateZustand::default())),
-            build,
             meldung: None,
             protokoll_offen: false,
             verstecken_nach: if versteckt { 3 } else { 0 },
             ausserhalb: versteckt,
-            dienst: None,
-            dienste: Dienste::default(),
+            ansicht: Ansicht::Modelle,
+            llamacpp,
+            dienste,
         };
         app.modell_waehlen(gewaehlt);
         app
@@ -258,7 +259,7 @@ impl eframe::App for App {
         let zustand = self.z.lock().unwrap().clone();
 
         egui::Panel::top("kopf").show(ui, |ui| self.kopf(ui, &zustand));
-        if self.dienst.is_none() {
+        if self.ansicht == Ansicht::Modelle {
             egui::Panel::top("knoepfe").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.knoepfe(ui, &zustand);
@@ -270,15 +271,16 @@ impl eframe::App for App {
             self.fuss(ui, &zustand);
             ui.add_space(4.0);
         });
-        if self.dienst.is_none() {
+        if self.ansicht == Ansicht::Modelle {
             egui::Panel::left("liste").resizable(true).default_size(270.0).show(ui, |ui| self.modellliste(ui, &zustand));
         }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("mitte").auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(6.0);
-                match self.dienst {
-                    Some(d) => self.dienste.zeigen(ui, d, &self.z, &mut self.einst),
-                    None => self.mitte(ui, &zustand),
+                match self.ansicht {
+                    Ansicht::Modelle => self.mitte(ui, &zustand),
+                    Ansicht::LlamaCpp => self.llamacpp.zeigen(ui),
+                    Ansicht::Dienst(d) => self.dienste.zeigen(ui, d, &self.z, &mut self.einst),
                 }
                 ui.add_space(12.0);
             });
@@ -296,10 +298,15 @@ impl App {
             ui.painter().circle_filled(r.center(), 8.0, AKZENT);
             ui.label(RichText::new(konfig::NAME).size(20.0).strong());
             ui.add_space(18.0);
-            // Hauptreiter: Modelle und die Dienste
-            for (wert, name) in [(None, "Modelle"), (Some(Dienst::LiteLLM), "LiteLLM"), (Some(Dienst::ComfyUI), "ComfyUI")] {
-                if reiter_knopf(ui, self.dienst == wert, name).clicked() {
-                    self.dienst = wert;
+            let reiter = [
+                (Ansicht::Modelle, "Modelle", None),
+                (Ansicht::LlamaCpp, "llama.cpp", self.llamacpp.update()),
+                (Ansicht::Dienst(Dienst::LiteLLM), "LiteLLM", self.dienste.litellm_update()),
+                (Ansicht::Dienst(Dienst::ComfyUI), "ComfyUI", None),
+            ];
+            for (ansicht, name, update) in reiter {
+                if reiter_knopf(ui, self.ansicht == ansicht, name, update.as_deref()).clicked() {
+                    self.ansicht = ansicht;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -445,17 +452,7 @@ impl App {
     fn fuss(&mut self, ui: &mut egui::Ui, zustand: &Zustand) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("llama.cpp aktualisieren …").clicked() {
-                    self.update_offen = true;
-                }
-                let build = *self.build.lock().unwrap();
-                ui.label(
-                    RichText::new(match build {
-                        Some(b) => format!("llama.cpp b{b}"),
-                        None => "llama.cpp ?".into(),
-                    })
-                    .weak(),
-                );
+                ui.label(RichText::new(format!("llama.cpp {}", self.llamacpp.version())).weak());
                 match &zustand.api_meldung {
                     Some(m) => ui.label(RichText::new(m).color(GELB).small()),
                     None => ui.label(RichText::new(format!("API :{}", zustand.api_port)).weak().small()),

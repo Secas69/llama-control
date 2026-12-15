@@ -5,7 +5,8 @@ mod comfy;
 mod litellm;
 
 use super::elemente::*;
-use crate::kern::Geteilt;
+use super::llamacpp::{PRUEFEN_ALLE, PRUEFEN_NACH_FEHLER};
+use crate::kern::{Art, Geteilt};
 use crate::konfig::{self, Einstellungen};
 use crate::litellm::{AnbieterDatei, Version};
 use crate::{comfy as bilddienst, litellm as proxy, system};
@@ -104,18 +105,40 @@ pub struct Dienste {
     comfy_erreichbar: Arc<Mutex<Erreichbar>>,
 }
 
-impl Default for Dienste {
-    fn default() -> Self {
+impl Dienste {
+    pub fn neu(z: &Geteilt) -> Dienste {
         let installiert = Arc::new(Mutex::new(None));
-        let i = installiert.clone();
-        std::thread::spawn(move || {
-            let v = proxy::version_installiert();
-            *i.lock().unwrap() = v;
-        });
+        let versionen: Arc<Mutex<Versionen>> = Default::default();
+        {
+            // beim Start und danach einmal am Tag nach einer neuen LiteLLM-Version sehen
+            let (installiert, versionen, z) = (installiert.clone(), versionen.clone(), z.clone());
+            std::thread::spawn(move || {
+                let v = proxy::version_installiert();
+                if v.is_none() {
+                    return; // LiteLLM ist nicht eingerichtet
+                }
+                *installiert.lock().unwrap() = v;
+                let mut gemeldet = None;
+                loop {
+                    let liste = proxy::versionen();
+                    let pause = if liste.is_ok() { PRUEFEN_ALLE } else { PRUEFEN_NACH_FEHLER };
+                    // eine schon geholte Liste bleibt stehen, wenn PyPI gerade nicht antwortet
+                    if liste.is_ok() || versionen.lock().unwrap().is_none() {
+                        *versionen.lock().unwrap() = Some(liste);
+                    }
+                    let neu = update(&installiert, &versionen);
+                    if let Some(n) = neu.as_ref().filter(|_| neu != gemeldet) {
+                        z.lock().unwrap().log(format!("Neue LiteLLM-Version {n} verfügbar (Reiter LiteLLM)"), Art::Info);
+                    }
+                    gemeldet = neu;
+                    std::thread::sleep(pause);
+                }
+            });
+        }
         Dienste {
             reiter: Reiter::Uebersicht,
             installiert,
-            versionen: Default::default(),
+            versionen,
             wahl_version: String::new(),
             arbeit: Default::default(),
             ergebnis: Default::default(),
@@ -130,9 +153,12 @@ impl Default for Dienste {
             comfy_erreichbar: Arc::new(Mutex::new(Erreichbar { zuletzt: None, ja: false, prueft: false })),
         }
     }
-}
 
-impl Dienste {
+    /// Empfohlene LiteLLM-Version, wenn sie neuer ist als die installierte
+    pub fn litellm_update(&self) -> Option<String> {
+        update(&self.installiert, &self.versionen)
+    }
+
     pub fn zeigen(&mut self, ui: &mut egui::Ui, dienst: Dienst, z: &Geteilt, einst: &mut Einstellungen) {
         let reiter: &[Reiter] = match dienst {
             Dienst::LiteLLM => {
@@ -288,6 +314,13 @@ impl Dienste {
             *arbeit.lock().unwrap() = None;
         });
     }
+}
+
+fn update(installiert: &Mutex<Option<String>>, versionen: &Mutex<Versionen>) -> Option<String> {
+    let jetzt = installiert.lock().unwrap().clone()?;
+    let versionen = versionen.lock().unwrap();
+    let v = proxy::empfohlen(versionen.as_ref()?.as_ref().ok()?)?;
+    proxy::ist_neuer(&v.nummer, &jetzt).then(|| v.nummer.clone())
 }
 
 /// Langer Text zum Lesen und Markieren

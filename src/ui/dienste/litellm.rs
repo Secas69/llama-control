@@ -3,13 +3,11 @@
 use super::{Dienste, knopfleiste};
 use crate::kern::Geteilt;
 use crate::konfig::{self, Einstellungen};
+use crate::litellm::MINDESTALTER_TAGE;
 use crate::ui::elemente::*;
 use crate::{comfy, litellm, system, weiche};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{Value, json};
-
-/// so lange muss eine LiteLLM-Version auf PyPI liegen, bevor sie empfohlen wird
-const MINDESTALTER_TAGE: i64 = 7;
 
 impl Dienste {
     pub(super) fn litellm_kopf(&mut self, ui: &mut egui::Ui, z: &Geteilt, einst: &mut Einstellungen) {
@@ -54,7 +52,10 @@ impl Dienste {
         let installiert = self.installiert.lock().unwrap().clone();
         ui.horizontal(|ui| {
             ui.label(format!("Installiert: {}", installiert.clone().unwrap_or_else(|| "?".into())));
-            if ui.button("Versionen auf PyPI abrufen").clicked() {
+            if let Some(n) = self.litellm_update() {
+                ui.label(RichText::new(format!("{n} ist verfügbar")).color(AKZENT).strong());
+            }
+            if ui.button("Versionen neu abrufen").clicked() {
                 let v = self.versionen.clone();
                 *v.lock().unwrap() = None;
                 std::thread::spawn(move || *v.lock().unwrap() = Some(litellm::versionen()));
@@ -66,7 +67,7 @@ impl Dienste {
                 ui.label(RichText::new(format!("PyPI nicht erreichbar: {e}")).color(ROT));
             }
             Some(Ok(liste)) if !liste.is_empty() => {
-                let empfohlen = liste.iter().find(|v| v.alter_tage >= MINDESTALTER_TAGE).map(|v| v.nummer.clone());
+                let empfohlen = litellm::empfohlen(&liste).map(|v| v.nummer.clone());
                 if self.wahl_version.is_empty() {
                     self.wahl_version = empfohlen.clone().unwrap_or_else(|| liste[0].nummer.clone());
                 }

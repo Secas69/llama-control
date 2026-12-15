@@ -2,9 +2,9 @@
 //! Changelog, Download und Installation nach D:\ai\llamacpp.
 
 use crate::konfig::LLAMA_ORDNER;
-use crate::{konfig, netz, system};
+use crate::{netz, system};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const REPO: &str = "ggml-org/llama.cpp";
@@ -138,19 +138,57 @@ pub fn herunterladen(url: &str, ziel: &Path, fortschritt: impl Fn(u64, u64)) -> 
     std::fs::rename(&teil, ziel).map_err(|e| e.to_string())
 }
 
-/// Entpackt das Zip nach D:\ai\llamacpp; alte exe bleibt als .alt
-pub fn installieren(zip: &Path) -> Result<PathBuf, String> {
-    let ziel = PathBuf::from(LLAMA_ORDNER);
+/// Entpackt das Zip nach D:\ai\llamacpp; die alte exe bleibt als .alt und kommt nach einem Fehler zurueck
+pub fn installieren(zip: &Path) -> Result<(), String> {
+    installieren_nach(zip, Path::new(LLAMA_ORDNER))
+}
+
+fn installieren_nach(zip: &Path, ziel: &Path) -> Result<(), String> {
     let datei = std::fs::File::open(zip).map_err(|e| e.to_string())?;
     let mut archiv = zip::ZipArchive::new(datei).map_err(|e| e.to_string())?;
     let server = ziel.join("llama-server.exe");
-    if server.exists() {
-        let _ = std::fs::rename(&server, ziel.join("llama-server.exe.alt"));
+    let alt = ziel.join("llama-server.exe.alt");
+    let gesichert = server.exists();
+    if gesichert {
+        std::fs::rename(&server, &alt).map_err(|e| format!("llama-server.exe lässt sich nicht ersetzen: {e}"))?;
     }
-    archiv.extract(&ziel).map_err(|e| e.to_string())?;
-    Ok(ziel)
+    archiv.extract(ziel).map_err(|e| {
+        if gesichert {
+            let _ = std::fs::rename(&alt, &server);
+        }
+        e.to_string()
+    })
 }
 
-pub fn update_ordner() -> PathBuf {
-    konfig::daten_ordner().join("updates")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installieren_ersetzt_und_stellt_bei_fehler_wieder_her() {
+        let ordner = std::env::temp_dir().join(format!("llama_control_update_{}", std::process::id()));
+        std::fs::create_dir_all(&ordner).unwrap();
+        let server = ordner.join("llama-server.exe");
+        let lesen = |p: &Path| std::fs::read_to_string(p).unwrap();
+        std::fs::write(&server, "alt").unwrap();
+
+        let zip = ordner.join("neu.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        w.start_file("llama-server.exe", zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(b"neu").unwrap();
+        w.finish().unwrap();
+        installieren_nach(&zip, &ordner).unwrap();
+        assert_eq!(lesen(&server), "neu");
+        assert_eq!(lesen(&ordner.join("llama-server.exe.alt")), "alt");
+
+        // beschaedigter Inhalt: die vorhandene Fassung muss danach wieder da sein
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let i = bytes.windows(3).position(|b| b == b"exe").unwrap() + 3;
+        bytes[i] ^= 0xff;
+        std::fs::write(&zip, bytes).unwrap();
+        std::fs::write(&server, "vorher").unwrap();
+        assert!(installieren_nach(&zip, &ordner).is_err());
+        assert_eq!(lesen(&server), "vorher");
+        std::fs::remove_dir_all(&ordner).unwrap();
+    }
 }

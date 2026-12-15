@@ -72,7 +72,8 @@ pub fn stil(ctx: &egui::Context, dunkel: bool) {
 }
 
 /// Grosser Reiter im Kopf
-pub fn reiter_knopf(ui: &mut egui::Ui, gewaehlt: bool, name: &str) -> egui::Response {
+/// `update`: neue Version, dann steht ein farbiger Punkt oben rechts am Reiter
+pub fn reiter_knopf(ui: &mut egui::Ui, gewaehlt: bool, name: &str, update: Option<&str>) -> egui::Response {
     let schrift = ui.visuals().text_color();
     let text = RichText::new(name).size(17.0).color(if gewaehlt { schrift } else { schrift.gamma_multiply(0.75) });
     let r = ui.add(egui::Button::selectable(gewaehlt, text).min_size(Vec2::new(0.0, 32.0)));
@@ -83,7 +84,13 @@ pub fn reiter_knopf(ui: &mut egui::Ui, gewaehlt: bool, name: &str) -> egui::Resp
             egui::Stroke::new(2.5, AKZENT),
         );
     }
-    r
+    match update {
+        Some(v) => {
+            ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-5.0, 6.0), 4.5, AKZENT);
+            r.on_hover_text(format!("Neue Version verfügbar: {v}"))
+        }
+        None => r,
+    }
 }
 
 /// Kleine umrandete Marke fuer ein Merkmal; ohne Farbe neutral grau.
