@@ -142,33 +142,57 @@ hart abgestürzt (WHEA 18, Cache Hierarchy Error am Ryzen, APIC-ID 2 und 15); da
 Cargo-Cache mit Null-Bytes überschrieben. Eine laufende `LlamaControl.exe` wird beim Bauen in `.alt` umbenannt und
 läuft weiter; die neue Fassung gilt ab dem nächsten Start.
 `cargo fmt`, `cargo clippy` und `cargo test` laufen ohne Meldungen durch.
-Gestaltung prüfen: `target\debug\LlamaControl.exe --bilder <Ordner> [1240x820]` (nur Debug-Build) rendert alle Ansichten
-unsichtbar als Rohbilder. Farben, Abstände und Bausteine stehen in `src\ui\elemente.rs`, die Kontraste prüft ein Test.
-Ohne Grafikkarte testen: Mit gesetzter Variable `LLAMA_ATTRAPPE` startet der Debug-Build statt llama-server einen Ersatz
-(`src\attrappe.rs`), so laufen Laden, Wechseln und Entladen mit echten Prozessen. `LLAMA_CONTROL_DATEN=<Ordner>` nimmt einen anderen Datenordner
-(etwa einen leeren für den ersten Start), `--einrichten llama|modelle|litellm|comfy` führt die Schritte ohne Fenster aus.
-Prüfmodus ohne Fenster: `LlamaControl.exe --plan [modell-id]` gibt Analyse, Plan und Befehl aus.
+
+### Prüfen ohne Fenster und ohne Grafikkarte
+
+- `cargo test` bedient auch die ganze Oberfläche (`src\ui\klicktest.rs`): klickt und tippt ohne Fenster in einem eigenen
+  Datenordner, sieht nach, was danach in den Dateien steht, und dass nichts über den Fensterrand ragt.
+- `LlamaControl.exe --plan [modell-id]` gibt Analyse, Speicherplan und Befehl aus.
+
+Nur im Debug-Build (`target\debug\LlamaControl.exe`):
+
+- `--bilder <Ordner> [1240x820]` rendert alle Ansichten unsichtbar als Rohbilder.
+- `--einrichten llama|modelle|litellm|comfy` führt die Schritte der Einrichtung aus.
+- `LLAMA_CONTROL_DATEN=<Ordner>` nimmt einen anderen Datenordner, etwa einen leeren für den ersten Start.
+- `LLAMA_TEST_FASSUNG=b13304` installiert genau diese llama.cpp-Fassung statt der neuesten.
+- `LLAMA_ATTRAPPE=1` startet statt llama-server einen Ersatz (`src\attrappe.rs`); so laufen Laden, Wechseln und Entladen mit
+  echten Prozessen.
+- `LLAMA_TEST_SPEICHER=22500,24576,21000,32700` gibt GPU und RAM vor (je frei und gesamt, MiB), damit Pläne vergleichbar sind.
 
 ## Dateien
 
-- `src\main.rs` Start, Einzelinstanz, `--plan`
-- `src\konfig.rs` Modelle, Profile, Einstellungen; JSON laden und speichern
-- `src\gguf.rs` GGUF-Kopf lesen
-- `src\plan.rs` Analyse, Engram, Speicherplan, Startbefehl, Messwerte
-- `src\kern.rs` Hintergrund-Thread: Start/Stopp/Wechsel, Beobachtung, Messung
-- `src\weiche.rs` OpenAI-kompatibler Eingang 8098, wechselt zwischen Sprachmodell und Bild
-- `src\litellm.rs` LiteLLM: Konfiguration, Start/Stopp, Update
-- `src\comfy.rs` ComfyUI: Bildmodelle, Start/Stopp, Bilder rechnen
-- `src\nutzung.rs` Verbrauch je Tag und Modell
-- `src\prozess.rs` Dienste unsichtbar starten und an die Steuerung binden
-- `src\laden.rs` Downloads mit Prüfsumme, Entpacken (zip, 7z); `src\vorgang.rs` Hintergrundarbeit mit Fortschritt
-- `src\ui\` Fenster (egui): `mod` Rahmen, `einrichtung` erster Start, `hilfe` Erklärungen, `modell` Modellansicht, `llamacpp` Installation und Update, `dienste\` LiteLLM und ComfyUI, `dialoge`, `elemente`
-- `src\tray.rs` Infobereich mit eigener Nachrichtenschleife
-- `src\api.rs` Steuer-API 8099 (`/status`, `/modelle`, `/protokoll`, `/wechsel`, `/start`, `/stopp`, `/neustart`, `/fenster`)
-- `src\mcp.rs` MCP-Server (stdio)
-- `src\updater.rs` llama.cpp-Updater
-- `src\netz.rs` HTTP-Zugänge, `src\system.rs` RAM, GPU (NVML), Port→PID, Autostart
-- `modelle.json`, `profile\`, `einstellungen.json`, `messwerte.json`, `nutzung.json`, `logs\` Daten neben der exe
+Alles unter `src\`. Fenster, Infobereich, Kern, Weiche und Steuer-API laufen je in eigenen Threads und sprechen über `kern`
+miteinander: `Geteilt` ist der Zustand zum Lesen, `Steuerung` nimmt Befehle an.
+
+**Programm**
+
+| Modul | Aufgabe |
+|---|---|
+| `main`, `befehlszeile` | Start, nur eine Instanz; Aufrufe ohne Fenster (`--plan`, `--mcp` …) |
+| `kern` | llama-server starten, stoppen, wechseln, beobachten; nach einer Ruhezeit entladen |
+| `weiche` | OpenAI-kompatibler Eingang 8098; wechselt zwischen Sprachmodell und Bild |
+| `api`, `mcp` | Steuer-API 8099; MCP-Server (stdio) |
+| `tray`, `fenster` | Symbol im Infobereich; Griff, mit dem andere Threads das Fenster zeigen oder wecken |
+| `llamacpp` | llama.cpp installieren und aktualisieren |
+| `litellm\` | `mod` Dienst und Schlüssel, `anbieter` Cloud-Modelle und Namen, `konfiguration` config.yaml, `installation` Python, Version, Update |
+| `comfy\` | `mod` Bildmodelle und Startoptionen, `dienst` Start und Ende, `rechnen` Bilder, `installation` Version, Update |
+| `nutzung` | Verbrauch je Tag und Modell |
+
+**Vom Modell zum Startbefehl:** `gguf` liest den Kopf der Datei, `analyse` macht daraus Gewichte, Kontextbedarf, Engram und
+Fähigkeiten, `plan` rechnet mit Profil und Messwerten den Speicherplan, `startbefehl` baut den Aufruf von llama-server.
+
+**Einstellungen (`konfig\`):** `modelle` modelle.json, `profile` `profile\<id>\<Name>.json`, `einstellungen` einstellungen.json,
+`ordner` wo die Programme liegen, `dateien` sicheres Lesen und Schreiben. Alle Daten liegen neben der exe, dazu
+`messwerte.json`, `nutzung.json` und `logs\`.
+
+**Oberfläche (`ui\`, egui):** `mod` Stand des Fensters, `rahmen` Kopf und Fuß, `liste` Modelle links, `modell` ein Modell,
+`bibliothek` neue Modelle finden, `einrichtung` erster Start, `llamacpp` und `dienste\` die übrigen Reiter (je Unterreiter eine
+Datei, `entwuerfe` hält Ungespeichertes), `dialoge` Rückfragen. Darunter `stil` (Farben, Schriften; die Kontraste prüft ein
+Test), `elemente` (Bausteine), `hilfe` (Erklärungen) und `ordner` (Ordner auswählen).
+
+**Helfer:** `prozess` Dienste unsichtbar starten, an die Steuerung binden und protokollieren; `pakete` GitHub-Releases laden,
+prüfen, entpacken; `vorgang` Arbeit im Hintergrund mit Fortschritt; `netz` HTTP; `system` Windows; `speicher` RAM und GPU;
+`argumente`, `felder`, `kodierung`, `threads`, `zeit`.
 
 ## Veröffentlichen
 

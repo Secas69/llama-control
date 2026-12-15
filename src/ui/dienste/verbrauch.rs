@@ -6,9 +6,9 @@ use crate::ui::elemente::*;
 use eframe::egui::{self, FontFamily, FontId, RichText, Vec2};
 
 impl Dienste {
-    pub(super) fn litellm_verbrauch(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn verbrauch(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            segmente(ui, &mut self.verbrauch_tage, &[(1, "Heute"), (7, "7 Tage"), (30, "30 Tage"), (365, "1 Jahr")]);
+            segmente(ui, &mut self.verbrauch_tage, &[(1i64, "Heute"), (7, "7 Tage"), (30, "30 Tage"), (365, "1 Jahr")]);
             rechts(ui, |ui| hinweis(ui, "Gezählt wird, was über LiteLLM läuft."));
         });
         ui.add_space(4.0);
@@ -72,10 +72,7 @@ fn saeulen(u: &Uebersicht) -> (&'static str, Vec<(String, Zahlen)>) {
             monate.push((monat, Zahlen::default()));
         }
         if let Some((_, summe)) = monate.last_mut() {
-            summe.anfragen += z.anfragen;
-            summe.fehler += z.fehler;
-            summe.eingabe += z.eingabe;
-            summe.ausgabe += z.ausgabe;
+            summe.dazu(z);
         }
     }
     ("Token je Monat", monate)

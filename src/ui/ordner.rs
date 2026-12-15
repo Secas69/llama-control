@@ -1,8 +1,13 @@
 //! Ordner mit dem Windows-Dialog auswaehlen. Der Dialog laeuft in einem eigenen Thread, das Fenster bleibt bedienbar.
 
+use super::App;
+use crate::threads::sperren;
+use crate::{comfy, konfig};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
+/// Wofuer ein Ordner gesucht wird
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Zweck {
     /// Ordner mit den GGUF-Dateien
@@ -17,54 +22,82 @@ pub enum Zweck {
     ComfyModelle,
 }
 
-#[derive(Default)]
-pub struct OrdnerWahl(Option<(Zweck, Receiver<Option<PathBuf>>)>);
-
-impl OrdnerWahl {
-    /// Ist gerade kein Dialog offen?
-    pub fn frei(&self) -> bool {
-        self.0.is_none()
-    }
-
-    pub fn oeffnen(&mut self, zweck: Zweck) {
-        if !self.frei() {
-            return;
-        }
-        let titel = match zweck {
+impl Zweck {
+    fn titel(self) -> &'static str {
+        match self {
             Zweck::Modelle => "Ordner mit deinen GGUF-Modellen",
             Zweck::LlamaCpp => "Ordner für llama.cpp",
             Zweck::LiteLLM => "Ordner für LiteLLM",
             Zweck::ComfyUI => "Ordner mit ComfyUI portable, oder wohin es installiert werden soll",
             Zweck::ComfyModelle => "Ordner mit den Bildmodellen (darin checkpoints, loras, vae …)",
-        };
-        let start = match zweck {
-            Zweck::Modelle => crate::konfig::modell_ordner(),
-            Zweck::LlamaCpp => crate::konfig::llama_ordner(),
-            Zweck::LiteLLM => crate::konfig::litellm_ordner(),
-            Zweck::ComfyUI => crate::comfy::bilder_laden().comfy_ordner.into(),
-            Zweck::ComfyModelle => crate::comfy::bilder_laden().modelle_pfad(),
-        };
-        let (tx, rx) = channel();
-        self.0 = Some((zweck, rx));
-        std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new().set_title(titel);
-            if start.is_dir() {
-                dialog = dialog.set_directory(&start);
-            }
-            let _ = tx.send(dialog.pick_folder());
-        });
+        }
     }
 
-    /// Ergebnis abholen, sobald der Dialog zu ist (None auch bei „Abbrechen“)
-    pub fn abholen(&mut self) -> Option<(Zweck, PathBuf)> {
-        let (zweck, rx) = self.0.as_ref()?;
-        let zweck = *zweck;
-        match rx.try_recv() {
-            Err(TryRecvError::Empty) => None,
-            r => {
-                self.0 = None;
-                r.ok().flatten().map(|p| (zweck, p))
+    /// Der jetzige Ordner; damit faengt der Dialog an
+    fn bisher(self) -> PathBuf {
+        match self {
+            Zweck::Modelle => konfig::modell_ordner(),
+            Zweck::LlamaCpp => konfig::llama_ordner(),
+            Zweck::LiteLLM => konfig::litellm_ordner(),
+            Zweck::ComfyUI => comfy::einstellungen_laden().comfy_ordner.into(),
+            Zweck::ComfyModelle => comfy::einstellungen_laden().modelle_pfad(),
+        }
+    }
+}
+
+/// Der offene Dialog; sein Thread endet mit der Wahl
+type Dialog = (Zweck, JoinHandle<Option<PathBuf>>);
+
+/// Den einen Dialog teilen sich alle Ansichten
+#[derive(Clone, Default)]
+pub struct OrdnerWahl(Arc<Mutex<Option<Dialog>>>);
+
+impl OrdnerWahl {
+    /// Ist gerade kein Dialog offen?
+    pub fn frei(&self) -> bool {
+        sperren(&self.0).is_none()
+    }
+
+    pub fn oeffnen(&self, zweck: Zweck) {
+        let mut offen = sperren(&self.0);
+        if offen.is_some() {
+            return;
+        }
+        let dialog = std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new().set_title(zweck.titel());
+            let bisher = zweck.bisher();
+            if bisher.is_dir() { dialog.set_directory(bisher) } else { dialog }.pick_folder()
+        });
+        *offen = Some((zweck, dialog));
+    }
+
+    /// Die Wahl abholen, sobald der Dialog zu ist (None auch bei „Abbrechen“)
+    fn abholen(&self) -> Option<(Zweck, PathBuf)> {
+        let (zweck, dialog) = sperren(&self.0).take_if(|(_, dialog)| dialog.is_finished())?;
+        Some((zweck, dialog.join().ok()??))
+    }
+}
+
+impl App {
+    /// Antwort des Ordnerdialogs umsetzen, sobald sie da ist
+    pub(super) fn ordner_uebernehmen(&mut self) {
+        let Some((zweck, pfad)) = self.ordner.abholen() else { return };
+        let text = pfad.to_string_lossy().into_owned();
+        match zweck {
+            Zweck::Modelle => {
+                self.einst = konfig::ordner_setzen(|e| e.modell_ordner = text);
+                self.modelle_suchen();
             }
+            Zweck::LlamaCpp => {
+                self.einst = konfig::ordner_setzen(|e| e.llama_ordner = text);
+                self.llamacpp.ordner_gewaehlt();
+            }
+            Zweck::LiteLLM => {
+                self.einst = konfig::ordner_setzen(|e| e.litellm_ordner = text);
+                self.dienste.litellm_ordner_gewaehlt();
+            }
+            Zweck::ComfyUI => self.dienste.comfy_ordner_gewaehlt(pfad),
+            Zweck::ComfyModelle => self.dienste.comfy_modelle_gewaehlt(text),
         }
     }
 }

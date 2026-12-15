@@ -2,233 +2,280 @@
 //! Windows-Nachrichtenschleife, damit es auch bei verstecktem Fenster arbeitet.
 //! Gruen = Modell laeuft, orange = laedt, grau = gestoppt.
 
-use crate::api::UiWunsch;
-use crate::kern::{Befehl, Geteilt};
-use crate::{konfig, system, weiche};
-use std::sync::mpsc::Sender;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use crate::fenster::{Fenster, Wunsch};
+use crate::kern::{Befehl, Geteilt, Steuerung, Zustand};
+use crate::konfig::{self, Modell};
+use crate::{system, weiche};
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage, WM_TIMER};
 
-pub const AKZENT: [u8; 4] = [217, 119, 87, 255];
-const GRUEN: [u8; 4] = [46, 125, 50, 255];
-const ORANGE: [u8; 4] = [230, 145, 0, 255];
-const GRAU: [u8; 4] = [130, 130, 130, 255];
+type Farbe = [u8; 4];
+pub const AKZENT: Farbe = [217, 119, 87, 255];
+const GRUEN: Farbe = [46, 125, 50, 255];
+const ORANGE: Farbe = [230, 145, 0, 255];
+const GRAU: Farbe = [130, 130, 130, 255];
 
-/// Sonnensymbol (8 Strahlen + Kreis), mit Ueberabtastung weich gezeichnet
-pub fn sonne(farbe: [u8; 4], groesse: u32) -> Vec<u8> {
-    let n = groesse as f32;
-    let mut rgba = vec![0u8; (groesse * groesse * 4) as usize];
-    let c = n / 2.0;
-    let spitze = 0.46 * n;
-    let innen = 0.11 * n;
-    let halber = std::f32::consts::PI / 12.0;
-    let kreis = 0.16 * n;
-    let mut strahlen = Vec::new();
-    for k in 0..8 {
-        let a = k as f32 * std::f32::consts::PI / 4.0 - std::f32::consts::PI / 2.0;
-        strahlen.push([
-            (c + innen * (a - halber).cos(), c + innen * (a - halber).sin()),
-            (c + spitze * a.cos(), c + spitze * a.sin()),
-            (c + innen * (a + halber).cos(), c + innen * (a + halber).sin()),
-        ]);
-    }
-    let in_dreieck = |p: (f32, f32), t: &[(f32, f32); 3]| {
-        let s = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| (a.0 - c.0) * (b.1 - c.1) - (b.0 - c.0) * (a.1 - c.1);
-        let d1 = s(p, t[0], t[1]);
-        let d2 = s(p, t[1], t[2]);
-        let d3 = s(p, t[2], t[0]);
-        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-        !(neg && pos)
-    };
-    const U: u32 = 4;
-    for y in 0..groesse {
-        for x in 0..groesse {
-            let mut treffer = 0;
-            for sy in 0..U {
-                for sx in 0..U {
-                    let p = (x as f32 + (sx as f32 + 0.5) / U as f32, y as f32 + (sy as f32 + 0.5) / U as f32);
-                    let dx = p.0 - c;
-                    let dy = p.1 - c;
-                    if dx * dx + dy * dy <= kreis * kreis || strahlen.iter().any(|t| in_dreieck(p, t)) {
-                        treffer += 1;
-                    }
-                }
-            }
-            if treffer > 0 {
-                let i = ((y * groesse + x) * 4) as usize;
-                rgba[i..i + 3].copy_from_slice(&farbe[..3]);
-                rgba[i + 3] = (farbe[3] as u32 * treffer / (U * U)) as u8;
-            }
-        }
-    }
-    rgba
+pub fn starten(z: Geteilt, kern: Steuerung, fenster: Fenster) {
+    let thread = std::thread::Builder::new().name("infobereich".into());
+    thread.spawn(move || lauf(z, kern, fenster)).expect("Infobereich-Thread");
 }
 
-fn symbol(farbe: [u8; 4]) -> Icon {
-    Icon::from_rgba(sonne(farbe, 32), 32, 32).expect("Symbol")
-}
+fn lauf(z: Geteilt, kern: Steuerung, fenster: Fenster) {
+    let mut menue = Menue::neu();
+    let mut farbe = GRAU;
+    let symbol = TrayIconBuilder::new()
+        .with_menu(Box::new(menue.ganzes()))
+        .with_tooltip(format!("{}: wird geprüft …", konfig::NAME))
+        .with_icon(sonnensymbol(farbe))
+        .build();
+    let Ok(symbol) = symbol else { return };
 
-pub fn starten(
-    z: Geteilt,
-    kern: Sender<Befehl>,
-    ui: Sender<UiWunsch>,
-    weckruf: Box<dyn Fn() + Send + Sync>,
-    dunkel_an: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    std::thread::Builder::new()
-        .name("infobereich".into())
-        .spawn(move || lauf(z, kern, ui, weckruf, dunkel_an))
-        .expect("Infobereich-Thread");
-}
-
-fn lauf(
-    z: Geteilt,
-    kern: Sender<Befehl>,
-    ui: Sender<UiWunsch>,
-    weckruf: Box<dyn Fn() + Send + Sync>,
-    dunkel_an: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    let modelle = konfig::modelle_laden().modelle;
-    let oeffnen = MenuItem::new("Fenster öffnen", true, None);
-    let start = MenuItem::new("Start", true, None);
-    let stopp = MenuItem::new("Stopp", false, None);
-    let neustart = MenuItem::new("Neustart", false, None);
-    let wechsel = Submenu::new("Modell wechseln", true);
-    let modell_punkte: Vec<(String, CheckMenuItem)> =
-        modelle.iter().map(|m| (m.id.clone(), CheckMenuItem::new(m.anzeige(), true, false, None))).collect();
-    for (_, p) in &modell_punkte {
-        let _ = wechsel.append(p);
-    }
-    let autostart = CheckMenuItem::new("Mit Windows starten", true, system::autostart_an(), None);
-    let auto = CheckMenuItem::new("Modelle bei Anfragen laden", true, weiche::auto_laden(), None);
-    let dunkel = CheckMenuItem::new("Dunkler Modus", true, dunkel_an.load(std::sync::atomic::Ordering::Relaxed), None);
-    let beenden = MenuItem::new("Steuerung beenden", true, None);
-    let menue = Menu::new();
-    let _ = menue.append_items(&[
-        &oeffnen,
-        &PredefinedMenuItem::separator(),
-        &start,
-        &stopp,
-        &neustart,
-        &PredefinedMenuItem::separator(),
-        &wechsel,
-        &auto,
-        &PredefinedMenuItem::separator(),
-        &autostart,
-        &dunkel,
-        &PredefinedMenuItem::separator(),
-        &beenden,
-    ]);
-    let s_lauf = symbol(GRUEN);
-    let s_laedt = symbol(ORANGE);
-    let s_stopp = symbol(GRAU);
-    let Ok(icon) = TrayIconBuilder::new()
-        .with_menu(Box::new(menue))
-        .with_tooltip(format!("{}: wird geprüft …", crate::konfig::NAME))
-        .with_icon(s_stopp.clone())
-        .build()
-    else {
-        return;
-    };
-
-    // Ereignisse aus Menue und Symbol landen im selben Thread (WM_TIMER-Schleife unten)
-    let (mtx, mrx) = std::sync::mpsc::channel::<MenuEvent>();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-        let _ = mtx.send(e);
+    // Klicks landen ueber den Kanal in diesem Thread, abgeholt in der Schleife unten
+    let (tx, klicks) = channel::<MenuEvent>();
+    MenuEvent::set_event_handler(Some(Arc::new(move |e| {
+        let _ = tx.send(e);
     })));
-    let ui_klick = ui.clone();
-    let weck: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::from(weckruf);
-    let weck2 = weck.clone();
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        let oeffnen = matches!(
-            e,
-            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
-                | TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
-        );
-        if oeffnen {
-            let _ = ui_klick.send(UiWunsch::Fenster);
-            weck2();
+    let f = fenster.clone();
+    TrayIconEvent::set_event_handler(Some(move |e| {
+        if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
+        | TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e
+        {
+            f.bitten(Wunsch::Zeigen);
         }
     }));
 
-    unsafe {
-        SetTimer(std::ptr::null_mut(), 0, 400, None);
-    }
-    let mut letzter_stand = u64::MAX;
-    let mut letztes_bild = 255u8;
+    unsafe { SetTimer(std::ptr::null_mut(), 0, 400, None) };
+    let mut gezeigt = None;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
-    loop {
-        let r = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-        if r <= 0 {
-            break;
-        }
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        while let Ok(e) = mrx.try_recv() {
-            let id = e.id();
-            if id == oeffnen.id() {
-                let _ = ui.send(UiWunsch::Fenster);
-                weck();
-            } else if id == start.id() {
-                let e = konfig::einstellungen_laden();
-                let modell = e.modell.or_else(|| modelle.first().map(|m| m.id.clone()));
-                if let Some(m) = modell {
-                    let _ = kern.send(Befehl::Start { modell: m, profil: None, antwort: None });
-                }
-            } else if id == stopp.id() {
-                let _ = kern.send(Befehl::Stopp { antwort: None });
-            } else if id == neustart.id() {
-                let _ = kern.send(Befehl::Neustart { antwort: None });
-            } else if id == autostart.id() {
-                let _ = system::autostart_umschalten();
-                autostart.set_checked(system::autostart_an());
-            } else if id == auto.id() {
-                weiche::auto_laden_setzen(!weiche::auto_laden(), &z);
-                weck();
-            } else if id == dunkel.id() {
-                let _ = ui.send(UiWunsch::Dunkel);
-                weck();
-            } else if id == beenden.id() {
-                let _ = ui.send(UiWunsch::Beenden);
-                weck();
-            } else if let Some((mid, _)) = modell_punkte.iter().find(|(_, p)| p.id() == id) {
-                let _ = kern.send(Befehl::Wechsel { modell: mid.clone(), profil: None, antwort: None });
-            }
+        for klick in klicks.try_iter() {
+            menue.geklickt(klick.id(), &z, &kern, &fenster);
         }
-        if msg.message == WM_TIMER {
-            let zustand = z.lock().unwrap().clone();
-            auto.set_checked(weiche::auto_laden());
-            dunkel.set_checked(dunkel_an.load(std::sync::atomic::Ordering::Relaxed));
-            if zustand.stand != letzter_stand {
-                letzter_stand = zustand.stand;
-                let bild = if zustand.laeuft && zustand.bereit {
-                    0
-                } else if zustand.laeuft {
-                    1
-                } else {
-                    2
-                };
-                if bild != letztes_bild {
-                    letztes_bild = bild;
-                    let s = match bild {
-                        0 => s_lauf.clone(),
-                        1 => s_laedt.clone(),
-                        _ => s_stopp.clone(),
-                    };
-                    let _ = icon.set_icon(Some(s));
-                }
-                let _ = icon.set_tooltip(Some(format!("{}: {}", crate::konfig::NAME, zustand.kurztext())));
-                start.set_enabled(!zustand.laeuft);
-                stopp.set_enabled(zustand.laeuft);
-                neustart.set_enabled(zustand.laeuft);
-                for (mid, p) in &modell_punkte {
-                    p.set_checked(zustand.modell_id.as_deref() == Some(mid));
-                }
-            }
+        if msg.message != WM_TIMER {
+            continue;
         }
+        let zustand = z.lesen();
+        menue.schalter_setzen(&zustand);
+        if gezeigt == Some(zustand.stand) {
+            continue;
+        }
+        gezeigt = Some(zustand.stand);
+        menue.modelle_setzen(&zustand);
+        let neu = match (zustand.laeuft, zustand.bereit) {
+            (true, true) => GRUEN,
+            (true, false) => ORANGE,
+            _ => GRAU,
+        };
+        if neu != farbe {
+            farbe = neu;
+            let _ = symbol.set_icon(Some(sonnensymbol(farbe)));
+        }
+        let _ = symbol.set_tooltip(Some(format!("{}: {}", konfig::NAME, zustand.kurztext())));
+    }
+}
+
+// ---------------------------------------------------------------- Menue
+
+struct Menue {
+    oeffnen: MenuItem,
+    start: MenuItem,
+    stopp: MenuItem,
+    neustart: MenuItem,
+    wechsel: Submenu,
+    /// Modell-id und Eintrag im Untermenue „Modell wechseln“
+    modelle: Vec<(String, CheckMenuItem)>,
+    auto_laden: CheckMenuItem,
+    autostart: CheckMenuItem,
+    dunkel: CheckMenuItem,
+    beenden: MenuItem,
+}
+
+impl Menue {
+    fn neu() -> Menue {
+        Menue {
+            oeffnen: MenuItem::new("Fenster öffnen", true, None),
+            start: MenuItem::new("Start", true, None),
+            stopp: MenuItem::new("Stopp", false, None),
+            neustart: MenuItem::new("Neustart", false, None),
+            wechsel: Submenu::new("Modell wechseln", true),
+            modelle: Vec::new(),
+            auto_laden: CheckMenuItem::new("Modelle bei Anfragen laden", true, false, None),
+            autostart: CheckMenuItem::new("Mit Windows starten", true, system::autostart_an(), None),
+            dunkel: CheckMenuItem::new("Dunkler Modus", true, false, None),
+            beenden: MenuItem::new("Steuerung beenden", true, None),
+        }
+    }
+
+    fn ganzes(&self) -> Menu {
+        let strich = PredefinedMenuItem::separator;
+        let menue = Menu::new();
+        let _ = menue.append_items(&[
+            &self.oeffnen,
+            &strich(),
+            &self.start,
+            &self.stopp,
+            &self.neustart,
+            &strich(),
+            &self.wechsel,
+            &self.auto_laden,
+            &strich(),
+            &self.autostart,
+            &self.dunkel,
+            &strich(),
+            &self.beenden,
+        ]);
+        menue
+    }
+
+    /// Haken, die sich auch im Fenster aendern lassen
+    fn schalter_setzen(&self, z: &Zustand) {
+        self.auto_laden.set_checked(weiche::auto_laden());
+        self.dunkel.set_checked(z.dunkel);
+    }
+
+    /// Was zum laufenden Modell passt; neue Modelle kommen dabei ins Untermenue
+    fn modelle_setzen(&mut self, z: &Zustand) {
+        self.start.set_enabled(!z.laeuft);
+        self.stopp.set_enabled(z.laeuft);
+        self.neustart.set_enabled(z.laeuft);
+        let liste = konfig::modelle_laden().modelle;
+        if !self.modelle.iter().map(|(id, _)| id).eq(liste.iter().map(|m| &m.id)) {
+            self.untermenue_fuellen(&liste);
+        }
+        for (id, eintrag) in &self.modelle {
+            eintrag.set_checked(z.modell_id.as_ref() == Some(id));
+        }
+    }
+
+    fn untermenue_fuellen(&mut self, liste: &[Modell]) {
+        for (_, alt) in self.modelle.drain(..) {
+            let _ = self.wechsel.remove(&alt);
+        }
+        for m in liste {
+            let eintrag = CheckMenuItem::new(m.anzeige(), true, false, None);
+            let _ = self.wechsel.append(&eintrag);
+            self.modelle.push((m.id.clone(), eintrag));
+        }
+    }
+
+    fn geklickt(&self, id: &MenuId, z: &Geteilt, kern: &Steuerung, fenster: &Fenster) {
+        if id == self.oeffnen.id() {
+            fenster.bitten(Wunsch::Zeigen);
+        } else if id == self.start.id() {
+            let zuletzt = konfig::einstellungen_laden().modell.or_else(|| self.modelle.first().map(|m| m.0.clone()));
+            if let Some(modell) = zuletzt {
+                kern.senden(Befehl::Start { modell, profil: None });
+            }
+        } else if id == self.stopp.id() {
+            kern.senden(Befehl::Stopp);
+        } else if id == self.neustart.id() {
+            kern.senden(Befehl::Neustart);
+        } else if id == self.auto_laden.id() {
+            weiche::auto_laden_setzen(!weiche::auto_laden(), z);
+            fenster.wecken();
+        } else if id == self.autostart.id() {
+            let _ = system::autostart_umschalten();
+            self.autostart.set_checked(system::autostart_an());
+        } else if id == self.dunkel.id() {
+            fenster.bitten(Wunsch::DunkelUmschalten);
+        } else if id == self.beenden.id() {
+            fenster.bitten(Wunsch::Beenden);
+        } else if let Some((modell, _)) = self.modelle.iter().find(|(_, eintrag)| eintrag.id() == id) {
+            kern.senden(Befehl::Wechsel { modell: modell.clone(), profil: None });
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Symbol
+
+fn sonnensymbol(farbe: Farbe) -> Icon {
+    Icon::from_rgba(sonne(farbe, 32), 32, 32).expect("Symbol")
+}
+
+/// Sonnensymbol (8 Strahlen + Kreis) als RGBA-Bild, mit Ueberabtastung weich gezeichnet
+pub fn sonne(farbe: Farbe, groesse: u32) -> Vec<u8> {
+    use std::f32::consts::PI;
+    type Punkt = (f32, f32);
+    const ABTASTUNG: u32 = 4;
+    let n = groesse as f32;
+    let mitte = n / 2.0;
+    let auf_kreis = |winkel: f32, radius: f32| (mitte + radius * winkel.cos(), mitte + radius * winkel.sin());
+    let strahlen: [[Punkt; 3]; 8] = std::array::from_fn(|k| {
+        let a = k as f32 * PI / 4.0 - PI / 2.0;
+        [auf_kreis(a - PI / 12.0, 0.11 * n), auf_kreis(a, 0.46 * n), auf_kreis(a + PI / 12.0, 0.11 * n)]
+    });
+    let im_dreieck = |p: Punkt, [a, b, c]: [Punkt; 3]| {
+        let seite = |u: Punkt, v: Punkt| (p.0 - v.0) * (u.1 - v.1) - (u.0 - v.0) * (p.1 - v.1);
+        let seiten = [seite(a, b), seite(b, c), seite(c, a)];
+        !(seiten.iter().any(|s| *s < 0.0) && seiten.iter().any(|s| *s > 0.0))
+    };
+    let im_symbol = |p: Punkt| {
+        let (dx, dy) = (p.0 - mitte, p.1 - mitte);
+        dx * dx + dy * dy <= (0.16 * n).powi(2) || strahlen.iter().any(|s| im_dreieck(p, *s))
+    };
+    let mut rgba = Vec::with_capacity((groesse * groesse * 4) as usize);
+    for (y, x) in (0..groesse).flat_map(|y| (0..groesse).map(move |x| (y, x))) {
+        let teil = |pixel: u32, i: u32| pixel as f32 + (i as f32 + 0.5) / ABTASTUNG as f32;
+        let treffer = (0..ABTASTUNG * ABTASTUNG).filter(|i| im_symbol((teil(x, i % ABTASTUNG), teil(y, i / ABTASTUNG)))).count() as u32;
+        let deckung = (farbe[3] as u32 * treffer / (ABTASTUNG * ABTASTUNG)) as u8;
+        rgba.extend(if treffer > 0 { [farbe[0], farbe[1], farbe[2], deckung] } else { [0; 4] });
+    }
+    rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untermenue_folgt_der_modellliste() {
+        let modelle = |ids: &[&str]| ids.iter().map(|id| Modell { id: id.to_string(), ..Default::default() }).collect::<Vec<_>>();
+        let mut m = Menue::neu();
+        let _ganzes = m.ganzes();
+        for ids in [&["a", "b"][..], &["b", "c", "d"], &[]] {
+            m.untermenue_fuellen(&modelle(ids));
+            let im_menue: Vec<String> = m.wechsel.items().iter().map(|i| i.as_check_menuitem_unchecked().text()).collect();
+            assert_eq!(im_menue, ids);
+            assert_eq!(m.modelle.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
+        }
+    }
+
+    #[test]
+    fn klicks_werden_zu_befehlen() {
+        let mut m = Menue::neu();
+        m.untermenue_fuellen(&[Modell { id: "a".into(), ..Default::default() }]);
+        let z = Geteilt::default();
+        let (kern, befehl) = Steuerung::aufzeichnen();
+        let (fenster, wuensche) = Fenster::neu();
+        let klick = |id: &MenuId| m.geklickt(id, &z, &kern, &fenster);
+        klick(m.stopp.id());
+        assert!(matches!(befehl(), Some(Befehl::Stopp)));
+        klick(m.neustart.id());
+        assert!(matches!(befehl(), Some(Befehl::Neustart)));
+        klick(m.modelle[0].1.id());
+        assert!(matches!(befehl(), Some(Befehl::Wechsel { modell, profil: None }) if modell == "a"));
+        klick(m.oeffnen.id());
+        klick(m.dunkel.id());
+        klick(m.beenden.id());
+        let alle: Vec<Wunsch> = wuensche.try_iter().collect();
+        assert!(matches!(alle[..], [Wunsch::Zeigen, Wunsch::DunkelUmschalten, Wunsch::Beenden]));
+        assert!(befehl().is_none());
+    }
+
+    #[test]
+    fn sonne_hat_strahlen_und_lichte_ecken() {
+        let bild = sonne(AKZENT, 64);
+        let pixel = |x: usize, y: usize| &bild[(y * 64 + x) * 4..][..4];
+        assert_eq!(bild.len(), 64 * 64 * 4);
+        assert_eq!(pixel(32, 32), AKZENT);
+        assert!(pixel(32, 12)[3] > 128, "Strahl nach oben");
+        assert_eq!(pixel(0, 0), [0; 4]);
     }
 }

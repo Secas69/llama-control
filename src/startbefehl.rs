@@ -1,0 +1,89 @@
+//! Der Aufruf von llama-server aus Modell, Profil und Speicherplan.
+
+use crate::analyse::Analyse;
+use crate::argumente;
+use crate::konfig::{Modell, Profil};
+use crate::plan::{Modus, Plan};
+use std::fmt::Display;
+use std::path::Path;
+
+/// Argumente fuer llama-server, ohne den Programmnamen
+pub fn bauen(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut add = |teile: &[&dyn Display]| v.extend(teile.iter().map(|t| t.to_string()));
+    let q = &p.parameter;
+    add(&[&"-m", &modell.datei]);
+    if let Some(e) = &plan.engram {
+        if let Some(pfad) = &e.pfad {
+            add(&[&"--ple", &pfad.display()]);
+        }
+        add(&[&"--lazy-mode", &if p.engram_ablage == "ram" { "off" } else { "on" }]);
+        add(&[&"-ot", &"per_layer_token_embd=CPU"]);
+    }
+    // Ganz auf der GPU: ohne mmap laden, sonst bleibt die Modelldatei im RAM eingeblendet.
+    // Im Cache-Modus liegen die Experten bewusst eingeblendet im RAM (mmap).
+    let mmap = plan.modus == Modus::Cache || q.ngl < 999;
+    add(&[&"--load-mode", &if mmap { "mmap" } else { "none" }]);
+    add(&[&"--cache-ram", &p.cache_ram_mib, &"-lv", &4]);
+    add(&[&"-ngl", &q.ngl, &"--fit", &"off", &"-np", &1, &"-fa", &q.flash]);
+    add(&[&"-ctk", &p.kv, &"-ctv", &p.kv, &"-c", &p.kontext, &"-b", &q.batch, &"-ub", &q.ubatch]);
+    add(&[&"-t", &q.threads, &"-tb", &q.threads_batch]);
+    add(&[&"--host", &"127.0.0.1", &"--port", &p.port, &"--alias", &modell.id, &"--jinja", &"--metrics"]);
+    if plan.modus == Modus::Cache {
+        // passt fast alles in den Cache, soll jeder Fehlgriff ihn fuellen (Anteil 0)
+        let anteil = if plan.cache_mib >= 0.9 * a.experten_mib { 0.0 } else { p.cpu_share };
+        add(&[&"-cmoe", &"--moe-cache-mib", &plan.cache_mib, &"--moe-cache-cpu-share", &format!("{anteil:.2}")]);
+    }
+    if plan.bild_an
+        && let Some(m) = &modell.mmproj
+    {
+        add(&[&"--mmproj", m]);
+        if !plan.bild_gpu {
+            add(&[&"--no-mmproj-offload"]);
+        }
+    }
+    if plan.mtp_an {
+        add(&[&"--spec-type", &"draft-mtp", &"--spec-draft-n-max", &p.mtp_n.max(1)]);
+    }
+    if p.denken {
+        add(&[&"--temp", &q.temp, &"--top-p", &q.top_p, &"--top-k", &q.top_k, &"--min-p", &q.min_p]);
+        add(&[&"--repeat-penalty", &q.repeat_penalty, &"--presence-penalty", &q.presence_penalty]);
+        add(&[&"--frequency-penalty", &q.frequency_penalty]);
+    } else {
+        let o = &p.ohne_denken;
+        add(&[&"--reasoning", &"off"]);
+        add(&[&"--temp", &o.temp, &"--top-p", &o.top_p, &"--top-k", &o.top_k, &"--min-p", &o.min_p]);
+        add(&[&"--presence-penalty", &o.presence_penalty]);
+    }
+    add(&[&"--seed", &q.seed, &"-n", &q.n_predict]);
+    v.extend(argumente::teilen(&p.extra));
+    v
+}
+
+/// Der ganze Befehl zum Lesen und Kopieren
+pub fn als_text(server: &Path, argumente: &[String]) -> String {
+    format!("\"{}\" {}", server.display(), argumente::text(argumente))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn befehl_aus_profil_und_plan() {
+        let modell = Modell { id: "m".into(), datei: r"D:\mein modell.gguf".into(), mmproj: Some("b.gguf".into()), ..Default::default() };
+        let mut p = Profil { extra: r#"--x "a b""#.into(), ..Default::default() };
+        let a = Analyse { experten_mib: 10_000.0, ..Default::default() };
+        let text = |p: &Profil, plan: &Plan| als_text(Path::new(r"C:\l.exe"), &bauen(&modell, &a, p, plan));
+        let t = text(&p, &Plan { bild_an: true, ..Default::default() });
+        assert!(t.starts_with(r#""C:\l.exe" -m "D:\mein modell.gguf" --load-mode none --cache-ram 2048"#), "{t}");
+        assert!(t.contains("--mmproj b.gguf --no-mmproj-offload --temp 0.8 --top-p 0.95"), "{t}");
+        assert!(t.ends_with(r#"--seed -1 -n -1 --x "a b""#), "{t}");
+
+        p.denken = false;
+        let t = text(&p, &Plan { modus: Modus::Cache, cache_mib: 5000.0, mtp_an: true, ..Default::default() });
+        assert!(t.contains("--load-mode mmap") && t.contains("-cmoe --moe-cache-mib 5000 --moe-cache-cpu-share 0.90"), "{t}");
+        assert!(t.contains("--spec-draft-n-max 2 --reasoning off --temp 0.7"), "{t}");
+        assert!(!t.contains("--mmproj") && !t.contains("--repeat-penalty"), "{t}");
+    }
+}

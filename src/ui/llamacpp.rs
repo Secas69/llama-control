@@ -3,63 +3,52 @@
 
 use super::elemente::*;
 use super::ordner::{OrdnerWahl, Zweck};
-use crate::kern::{Art, Befehl, Geteilt};
-use crate::vorgang::Vorgang;
-use crate::{konfig, updater};
-use eframe::egui::{self, RichText};
-use std::sync::mpsc::{Sender, channel};
+use crate::kern::{Art, Befehl, Geteilt, Steuerung};
+use crate::llamacpp::{self, Aenderung, Fassung};
+use crate::vorgang::{Ergebnis, Vorgang};
+use crate::{konfig, threads};
+use eframe::egui;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// Abstand der selbsttaetigen Pruefungen; nach einem Fehler (etwa noch kein Netz) frueher
-pub const PRUEFEN_ALLE: Duration = Duration::from_secs(24 * 3600);
-pub const PRUEFEN_NACH_FEHLER: Duration = Duration::from_secs(10 * 60);
-
 #[derive(Default)]
 struct Stand {
+    /// installierter Build
     lokal: Option<u32>,
-    neueste: Option<updater::Release>,
-    eintraege: Vec<updater::Eintrag>,
+    neueste: Option<Fassung>,
+    aenderungen: Vec<Aenderung>,
 }
 
 impl Stand {
-    /// Die neueste Version, wenn sie neuer ist als die installierte
-    fn update(&self) -> Option<&updater::Release> {
+    /// Die neueste Fassung, wenn sie neuer ist als die installierte
+    fn update(&self) -> Option<&Fassung> {
         self.neueste.as_ref().filter(|n| self.lokal.is_some_and(|b| b < n.build))
     }
 }
 
-/// Gemeinsamer Stand von Fenster und Hintergrundarbeit
+/// Kopien teilen sich den Stand; so benutzen ihn Fenster und Hintergrundarbeit gemeinsam
 #[derive(Clone)]
 pub struct LlamaCpp {
     stand: Arc<Mutex<Stand>>,
-    pub vorgang: Vorgang,
+    vorgang: Vorgang,
     z: Geteilt,
-    kern: Sender<Befehl>,
+    kern: Steuerung,
+    ordner: OrdnerWahl,
 }
 
 impl LlamaCpp {
-    pub fn neu(z: Geteilt, kern: Sender<Befehl>) -> LlamaCpp {
-        let l = LlamaCpp { stand: Default::default(), vorgang: Default::default(), z, kern };
+    pub fn neu(z: Geteilt, kern: Steuerung, ordner: OrdnerWahl) -> LlamaCpp {
+        let l = LlamaCpp { stand: Default::default(), vorgang: Default::default(), z, kern, ordner };
         let h = l.clone();
-        std::thread::spawn(move || {
+        threads::taeglich(move || {
             h.lokal_lesen();
-            loop {
-                let ok = h.pruefen();
-                std::thread::sleep(if ok { PRUEFEN_ALLE } else { PRUEFEN_NACH_FEHLER });
-            }
+            h.pruefen()
         });
         l
     }
 
     fn stand(&self) -> MutexGuard<'_, Stand> {
-        self.stand.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Installierte Fassung neu feststellen (auch nach einem Wechsel des Ordners)
-    pub fn lokal_lesen(&self) {
-        let lokal = updater::lokaler_build();
-        self.stand().lokal = lokal;
+        threads::sperren(&self.stand)
     }
 
     pub fn installiert(&self) -> bool {
@@ -76,129 +65,141 @@ impl LlamaCpp {
         self.stand().update().map(|n| format!("b{}", n.build))
     }
 
+    // ------------------------------------------------------------ Arbeit im Hintergrund
+
+    fn lokal_lesen(&self) {
+        let lokal = llamacpp::installierter_build();
+        self.stand().lokal = lokal;
+    }
+
     /// Neueste Version und Aenderungen von GitHub holen; false bei einem Fehler
-    pub fn pruefen(&self) -> bool {
+    fn pruefen(&self) -> bool {
         let r = self.vorgang.ausfuehren("Prüfe auf eine neue Version …", |_| {
-            let neueste = updater::neueste_version().map_err(|e| format!("GitHub nicht erreichbar: {e}"))?;
-            let neueste = neueste.ok_or("Für diesen PC gibt es kein passendes Paket.")?;
+            let neueste = llamacpp::neueste_fassung()?;
             let build = neueste.build;
-            let (lokal, gemeldet) = {
+            let (lokal, vorher) = {
                 let mut s = self.stand();
-                let gemeldet = s.neueste.as_ref().is_some_and(|n| n.build == build);
-                s.neueste = Some(neueste);
-                (s.lokal, gemeldet)
+                (s.lokal, s.neueste.replace(neueste))
             };
-            let Some(von) = lokal.filter(|b| *b < build) else {
-                self.stand().eintraege.clear();
-                return Ok(String::new());
-            };
-            if !gemeldet {
-                self.z.lock().unwrap().log(format!("Neue llama.cpp-Version b{build} verfügbar (installiert: b{von})"), Art::Info);
+            let mut aenderungen = Vec::new();
+            if let Some(von) = lokal.filter(|b| *b < build) {
+                if vorher.is_none_or(|v| v.build != build) {
+                    self.z.log(format!("Neue llama.cpp-Version b{build} verfügbar (installiert: b{von})"), Art::Info);
+                }
+                aenderungen = llamacpp::aenderungen(von, build).unwrap_or_default();
             }
-            let eintraege = updater::changelog(von, build).unwrap_or_default();
-            self.stand().eintraege = eintraege;
+            self.stand().aenderungen = aenderungen;
             Ok(String::new())
         });
         !matches!(r, Some(Err(_)))
     }
 
-    /// Erstinstallation oder Update: laden, Server anhalten, entpacken, ein angehaltenes Modell wieder starten
-    pub fn installieren(&self) {
+    /// Ein anderer Ordner gilt: feststellen, was dort liegt
+    pub fn ordner_gewaehlt(&self) {
         let h = self.clone();
-        self.vorgang.starten("llama.cpp wird vorbereitet …", move |v| {
-            let neueste = h.stand().neueste.clone();
-            let n = match neueste {
-                Some(n) => n,
-                None => updater::neueste_version()?.ok_or("Für diesen PC gibt es kein passendes Paket.")?,
-            };
-            let r = h.laden_und_installieren(&n, v);
-            if let Err(e) = &r {
-                h.z.lock().unwrap().log(format!("llama.cpp: {e}"), Art::Fehler);
+        std::thread::spawn(move || {
+            h.lokal_lesen();
+            // welche Pakete noetig sind, haengt vom Ordner ab
+            h.pruefen();
+            if !h.installiert() {
+                h.vorgang.melden(Ok("Dort liegt noch kein llama.cpp, „Installieren“ legt es dort an.".into()));
             }
-            r
         });
     }
 
-    fn laden_und_installieren(&self, n: &updater::Release, v: &Vorgang) -> Result<String, String> {
-        let pakete = updater::herunterladen(n, v)?;
-        v.schritt(format!("llama.cpp b{} wird installiert …", n.build));
-        let lief = self.z.lock().unwrap().laeuft;
+    /// Erstinstallation oder Update: laden, Server anhalten, entpacken, ein angehaltenes Modell wieder starten
+    fn installieren(&self) {
+        let h = self.clone();
+        self.vorgang.starten("llama.cpp wird vorbereitet …", move |v| {
+            let bekannt = h.stand().neueste.clone();
+            let ergebnis = bekannt.map_or_else(llamacpp::neueste_fassung, Ok).and_then(|f| h.laden_und_installieren(f, v));
+            if let Err(e) = &ergebnis {
+                h.z.log(format!("llama.cpp: {e}"), Art::Fehler);
+            }
+            ergebnis
+        });
+    }
+
+    fn laden_und_installieren(&self, f: Fassung, v: &Vorgang) -> Ergebnis {
+        const FRIST: Duration = Duration::from_secs(60);
+        let pakete = llamacpp::herunterladen(&f, v)?;
+        let build = f.build;
+        v.schritt(format!("llama.cpp b{build} wird installiert …"));
+        let lief = self.z.lesen().laeuft;
         if lief {
-            self.befehl(|a| Befehl::Stopp { antwort: Some(a) })?;
+            self.kern.ausfuehren(Befehl::Stopp, FRIST)?;
             std::thread::sleep(Duration::from_secs(1));
         }
-        let installiert = updater::installieren(&pakete).map_err(|e| format!("Installation fehlgeschlagen: {e}"));
+        let installiert = llamacpp::installieren(&pakete);
         self.lokal_lesen();
         // auch nach einem Fehler: dann laeuft wieder die alte Fassung
-        let neustart = if lief { self.befehl(|a| Befehl::Neustart { antwort: Some(a) }) } else { Ok(()) };
-        installiert?;
+        let neustart = lief.then(|| self.kern.ausfuehren(Befehl::Neustart, FRIST));
+        installiert.map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
         if !self.installiert() {
             return Err("llama.cpp ist entpackt, startet aber nicht. Meist ist der Grafiktreiber zu alt.".into());
         }
         {
             let mut s = self.stand();
-            s.neueste = Some(n.clone());
-            s.eintraege.clear();
+            s.neueste = Some(f);
+            s.aenderungen.clear();
         }
-        self.z.lock().unwrap().log(format!("llama.cpp b{} installiert", n.build), Art::Ok);
-        Ok(match (lief, neustart) {
-            (false, _) => format!("llama.cpp b{} ist installiert.", n.build),
-            (true, Ok(())) => format!("llama.cpp b{} ist installiert, das Modell startet wieder.", n.build),
-            (true, Err(e)) => format!("llama.cpp b{} ist installiert, aber das Modell startet nicht: {e}", n.build),
+        self.z.log(format!("llama.cpp b{build} installiert"), Art::Ok);
+        Ok(match neustart {
+            None => format!("llama.cpp b{build} ist installiert."),
+            Some(Ok(_)) => format!("llama.cpp b{build} ist installiert, das Modell startet wieder."),
+            Some(Err(e)) => format!("llama.cpp b{build} ist installiert, aber das Modell startet nicht: {e}"),
         })
     }
 
-    fn befehl(&self, mach: impl FnOnce(crate::kern::Antwort) -> Befehl) -> Result<(), String> {
-        let (tx, rx) = channel();
-        self.kern.send(mach(tx)).map_err(|_| "Steuerung beendet.".to_string())?;
-        match rx.recv_timeout(Duration::from_secs(60)) {
-            Ok((true, _)) => Ok(()),
-            Ok((false, m)) => Err(m),
-            Err(_) => Err("Zeitüberschreitung in der Steuerung.".into()),
+    // ------------------------------------------------------------ Anzeige
+
+    /// Schritt der Einrichtung: installieren oder einen Ordner angeben
+    pub fn einrichten(&self, ui: &mut egui::Ui) {
+        if self.installiert() {
+            hinweis(ui, format!("{} in {}", self.version(), konfig::llama_ordner().display()));
+            return;
         }
+        let frei = self.vorgang.frei() && self.ordner.frei();
+        let angebot = self.stand().neueste.as_ref().map(|n| format!("b{} mit {}, {} MB", n.build, n.variante, n.groesse_mb()));
+        let w = installzeile(ui, frei, true, &konfig::llama_ordner(), &angebot.unwrap_or_default());
+        if w.installieren {
+            self.installieren();
+        }
+        if w.anderer_ordner {
+            self.ordner.oeffnen(Zweck::LlamaCpp);
+        }
+        vorgang_zeile(ui, &self.vorgang);
     }
 
-    /// Was installiert wuerde, z. B. „b13331 mit CUDA 13.5, 624 MB“
-    pub fn angebot(&self) -> Option<String> {
-        self.stand().neueste.as_ref().map(|n| format!("b{} mit {}, {} MB", n.build, n.variante, n.groesse_mb()))
-    }
-
-    pub fn zeigen(&self, ui: &mut egui::Ui, ordner: &mut OrdnerWahl) {
+    pub fn zeigen(&self, ui: &mut egui::Ui) {
         let (lokal, neueste, update) = {
             let s = self.stand();
-            (s.lokal, s.neueste.clone(), s.update().cloned())
+            (s.lokal, s.neueste.clone(), s.update().map(|n| n.build))
         };
         let frei = self.vorgang.frei();
-        ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
-            ui.heading("llama.cpp");
-            ui.add_space(4.0);
-            let (ton, text) = match (&update, lokal, &neueste) {
-                (Some(n), ..) => (Ton::Akzent, format!("b{} ist verfügbar", n.build)),
-                (None, None, _) => (Ton::Warnung, "nicht installiert".into()),
-                (None, _, Some(_)) => (Ton::Gut, "aktuell".into()),
-                _ => (Ton::Aus, "noch nicht geprüft".into()),
+        let (ton, stand) = match (update, lokal, &neueste) {
+            (Some(b), ..) => (Ton::Akzent, format!("b{b} ist verfügbar")),
+            (None, None, _) => (Ton::Warnung, "nicht installiert".into()),
+            (None, _, Some(_)) => (Ton::Gut, "aktuell".into()),
+            _ => (Ton::Aus, "noch nicht geprüft".into()),
+        };
+        kopfzeile(ui, "llama.cpp", ton, &stand, |ui| {
+            let aktion = match (lokal, update) {
+                (None, _) => Some("Installieren".to_string()),
+                (_, Some(b)) => Some(format!("Auf b{b} aktualisieren")),
+                _ => None,
             };
-            punkt(ui, ton);
-            hinweis(ui, text);
-            rechts(ui, |ui| {
+            if let Some(text) = aktion {
                 let hilfe = "Ein laufendes Modell wird dafür angehalten und danach wieder gestartet. \
                              Die alte llama-server.exe bleibt als .alt daneben liegen.";
-                if lokal.is_none() {
-                    if hauptknopf(ui, frei, symbol::HERUNTERLADEN, "Installieren").clicked() {
-                        self.installieren();
-                    }
-                } else if let Some(n) = &update {
-                    let text = format!("Auf b{} aktualisieren", n.build);
-                    if hauptknopf(ui, frei, symbol::HERUNTERLADEN, &text).on_hover_text(hilfe).clicked() {
-                        self.installieren();
-                    }
+                if hauptknopf(ui, frei, symbol::HERUNTERLADEN, &text).on_hover_text(hilfe).clicked() {
+                    self.installieren();
                 }
-                if knopf(ui, frei, Some(symbol::NEU_LADEN), "Jetzt prüfen").clicked() {
-                    let h = self.clone();
-                    std::thread::spawn(move || h.pruefen());
-                }
-            });
+            }
+            if knopf(ui, frei, Some(symbol::NEU_LADEN), "Jetzt prüfen").clicked() {
+                let h = self.clone();
+                std::thread::spawn(move || h.pruefen());
+            }
         });
         ui.add_space(8.0);
         vorgang_karte(ui, &self.vorgang);
@@ -215,23 +216,20 @@ impl LlamaCpp {
                     hinweis(ui, "noch nicht geprüft");
                 }
             });
-            zeile(ui, "Ordner", |ui| {
-                ui.label(RichText::new(konfig::llama_ordner().display().to_string()).monospace());
-                if knopf(ui, frei && ordner.frei(), Some(symbol::ORDNER), "Ändern").clicked() {
-                    ordner.oeffnen(Zweck::LlamaCpp);
-                }
-            });
+            if ordnerzeile(ui, "Ordner", &konfig::llama_ordner(), frei && self.ordner.frei()) {
+                self.ordner.oeffnen(Zweck::LlamaCpp);
+            }
             ui.add_space(4.0);
             hinweis(ui, "Llama Control sieht beim Start und einmal am Tag nach. Installiert wird nur, wenn du klickst.");
         });
         let s = self.stand();
-        if !s.eintraege.is_empty() {
+        if !s.aenderungen.is_empty() {
             karte(ui, |ui| {
-                titel(ui, format!("Änderungen seit deiner Version ({})", s.eintraege.len()));
-                for e in &s.eintraege {
+                titel(ui, format!("Änderungen seit deiner Version ({})", s.aenderungen.len()));
+                for a in &s.aenderungen {
                     ui.horizontal(|ui| {
-                        hinweis(ui, &e.datum);
-                        ui.add(egui::Label::new(&e.text).truncate()).on_hover_text(format!("{}\n{}", e.text, e.autor));
+                        hinweis(ui, &a.datum);
+                        ui.add(egui::Label::new(&a.text).truncate()).on_hover_text(format!("{}\n{}", a.text, a.autor));
                     });
                 }
             });
@@ -245,8 +243,11 @@ mod tests {
 
     #[test]
     fn update_nur_bei_neuerer_version() {
-        let r = |build| updater::Release { build, datum: String::new(), seite: String::new(), pakete: Vec::new(), variante: String::new() };
-        let update = |lokal, neueste: Option<u32>| Stand { lokal, neueste: neueste.map(r), ..Stand::default() }.update().map(|n| n.build);
+        let fassung = |build| Fassung { build, ..Default::default() };
+        let update = |lokal, neueste: Option<u32>| {
+            let s = Stand { lokal, neueste: neueste.map(fassung), ..Stand::default() };
+            s.update().map(|n| n.build)
+        };
         assert_eq!(update(Some(100), Some(101)), Some(101));
         assert_eq!(update(Some(101), Some(101)), None);
         assert_eq!(update(Some(102), Some(101)), None);

@@ -1,7 +1,7 @@
 //! Verbrauch je Tag und Modell (nutzung.json). Die Zahlen meldet LiteLLM nach jeder Anfrage an die Weiche
 //! (`POST /nutzung`); Texte sind nicht dabei. Anfragen an LiteLLM vorbei werden nicht gezaehlt.
 
-use crate::{konfig, system};
+use crate::{felder, konfig, threads, zeit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,7 +25,7 @@ impl Zahlen {
         self.eingabe + self.ausgabe
     }
 
-    fn dazu(&mut self, z: &Zahlen) {
+    pub fn dazu(&mut self, z: &Zahlen) {
         self.anfragen += z.anfragen;
         self.fehler += z.fehler;
         self.eingabe += z.eingabe;
@@ -43,12 +43,12 @@ fn pfad() -> PathBuf {
 
 /// Meldung von LiteLLM (Liste von StandardLoggingPayload) eintragen
 pub fn eintragen(meldung: &Value) {
-    let mut tage = TAGE.lock().unwrap();
-    let heute = system::heute();
+    let mut tage = threads::sperren(&TAGE);
+    let heute = zeit::heute();
     if !zaehlen(tage.entry(heute.clone()).or_default(), meldung) {
         return;
     }
-    let grenze = system::datum(system::tage_seit_1970(&heute) - TAGE_BEHALTEN);
+    let grenze = zeit::datum(zeit::tage_seit_1970(&heute) - TAGE_BEHALTEN);
     tage.retain(|datum, _| *datum >= grenze);
     let _ = konfig::json_speichern(&pfad(), &*tage);
 }
@@ -59,10 +59,9 @@ fn zaehlen(tag: &mut BTreeMap<String, Zahlen>, meldung: &Value) -> bool {
     let mut neu = false;
     for m in meldung.as_array().map_or(einzeln, Vec::as_slice) {
         // model_group ist der Name, unter dem das Modell in OpenCode steht
-        let name = ["model_group", "model"].iter().find_map(|k| m.get(k)?.as_str().filter(|n| !n.is_empty()));
-        let Some(name) = name else { continue };
-        let zahl = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
-        let fehler = m.get("status").and_then(|s| s.as_str()) == Some("failure");
+        let Some(name) = ["model_group", "model"].map(|k| felder::text(m, k)).into_iter().find(|n| !n.is_empty()) else { continue };
+        let zahl = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0) as u64;
+        let fehler = felder::text(m, "status") == "failure";
         tag.entry(name.to_string()).or_default().dazu(&Zahlen {
             anfragen: 1,
             fehler: fehler as u64,
@@ -86,15 +85,15 @@ pub struct Uebersicht {
 
 /// Die letzten `tage` Tage bis heute
 pub fn uebersicht(tage: i64) -> Uebersicht {
-    auswerten(&TAGE.lock().unwrap(), &system::heute(), tage)
+    auswerten(&threads::sperren(&TAGE), &zeit::heute(), tage)
 }
 
 fn auswerten(alle: &Tage, heute: &str, tage: i64) -> Uebersicht {
-    let bis = system::tage_seit_1970(heute);
+    let bis = zeit::tage_seit_1970(heute);
     let mut u = Uebersicht::default();
     let mut modelle: BTreeMap<&str, Zahlen> = BTreeMap::new();
     for t in bis - tage + 1..=bis {
-        let datum = system::datum(t);
+        let datum = zeit::datum(t);
         let mut summe = Zahlen::default();
         for (name, z) in alle.get(&datum).into_iter().flatten() {
             summe.dazu(z);
@@ -111,14 +110,14 @@ fn auswerten(alle: &Tage, heute: &str, tage: i64) -> Uebersicht {
 /// Beispielwerte fuer die Bilder der Oberflaeche (nur im Speicher)
 #[cfg(debug_assertions)]
 pub fn beispiel() {
-    let mut tage = TAGE.lock().unwrap();
+    let mut tage = threads::sperren(&TAGE);
     tage.clear();
-    let heute = system::tage_seit_1970(&system::heute());
+    let heute = zeit::tage_seit_1970(&zeit::heute());
     for i in 0..30u64 {
         if i % 7 == 3 {
             continue;
         }
-        let tag = tage.entry(system::datum(heute - i as i64)).or_default();
+        let tag = tage.entry(zeit::datum(heute - i as i64)).or_default();
         let z = |a: u64, f: u64| Zahlen { anfragen: a, fehler: f, eingabe: a * (5200 + i * 310 % 2900), ausgabe: a * 610 };
         tag.insert("lokal/qwen4-35b-a3b-iq4-xs".into(), z(40 + i * 37 % 61, 0));
         tag.insert("cloud/grosses-modell".into(), z(12 + i * 13 % 25, i % 5 / 4));

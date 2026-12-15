@@ -3,13 +3,61 @@
 //! laufende Steuerung (API 8099). Laeuft keine, startet er sie unsichtbar (--versteckt),
 //! damit nie ein Fenster den Fokus nimmt.
 
+use crate::analyse::Analyse;
 use crate::konfig::{self, Modell, Profil};
-use crate::{kern, netz, plan, system};
+use crate::plan::{Plan, Teil};
+use crate::speicher::Speicher;
+use crate::{felder, kern, llamacpp, netz, plan, prozess, startbefehl, system};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const VERSION: &str = "2025-06-18";
+
+// ---------------------------------------------------------------- JSON-RPC
+
+pub fn lauf() {
+    let steuerung = Fernsteuerung { port: konfig::modelle_laden().api_port };
+    let mut ausgang = std::io::stdout().lock();
+    for zeile in std::io::stdin().lock().lines().map_while(Result::ok).filter(|z| !z.trim().is_empty()) {
+        let antwort = match serde_json::from_str::<Value>(&zeile) {
+            Err(_) => json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}),
+            Ok(anfrage) => {
+                let Some(id) = anfrage.get("id") else { continue }; // Benachrichtigung
+                match beantworten(&steuerung, felder::text(&anfrage, "method"), &anfrage["params"]) {
+                    Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+                    Err(m) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": m}}),
+                }
+            }
+        };
+        let _ = writeln!(ausgang, "{antwort}");
+        let _ = ausgang.flush();
+    }
+}
+
+/// Fehler = unbekannte Methode. Scheitert ein Werkzeug, steht das im Ergebnis.
+fn beantworten(steuerung: &Fernsteuerung, methode: &str, parameter: &Value) -> Result<Value, String> {
+    Ok(match methode {
+        "initialize" => json!({
+            "protocolVersion": parameter.get("protocolVersion").and_then(Value::as_str).unwrap_or(VERSION),
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": "llama-control", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": "Steuert die lokalen llama.cpp-Modelle über Llama Control. Vor dem Start mit `speicherplan` prüfen, ob es passt (ampel). Laufende Modelle belegen die GPU; `wechseln` stoppt das alte Modell. Nie ohne Auftrag ein Modell stoppen, das jemand benutzt."
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": werkzeuge()}),
+        "tools/call" => match aufrufen(steuerung, felder::text(parameter, "name"), &Angaben(&parameter["arguments"])) {
+            Ok(wert) => json!({"content": [{"type": "text", "text": format!("{wert:#}")}]}),
+            Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+        },
+        "resources/list" => json!({"resources": []}),
+        "prompts/list" => json!({"prompts": []}),
+        _ => return Err(format!("Methode unbekannt: {methode}")),
+    })
+}
+
+// ---------------------------------------------------------------- Werkzeuge
 
 fn werkzeuge() -> Value {
     let modell = json!({"type": "string", "description": "Modell-id aus `modelle` (z. B. qwen4)"});
@@ -54,36 +102,196 @@ fn werkzeuge() -> Value {
     ])
 }
 
-struct Verbindung {
-    port: u16,
-    agent: ureq::Agent,
+/// Angaben zu einem Werkzeugaufruf
+struct Angaben<'a>(&'a Value);
+
+impl<'a> Angaben<'a> {
+    fn text(&self, name: &str) -> Option<&'a str> {
+        Some(felder::text(self.0, name)).filter(|t| !t.is_empty())
+    }
+
+    fn noetig(&self, name: &str) -> Result<&'a str, String> {
+        self.text(name).ok_or_else(|| format!("{name} fehlt"))
+    }
+
+    fn modell(&self) -> Result<Modell, String> {
+        konfig::modell_finden(self.noetig("modell")?)
+    }
+
+    /// das genannte Profil, sonst das zuletzt benutzte
+    fn profil(&self, m: &Modell) -> Profil {
+        self.text("profil").map_or_else(|| konfig::profil_zuletzt(m), |n| konfig::profil_laden(m, n))
+    }
 }
 
-impl Verbindung {
-    fn neu() -> Verbindung {
-        let port = konfig::modelle_laden().api_port;
-        let agent = netz::agent_lokal(Duration::from_secs(120));
-        Verbindung { port, agent }
+fn aufrufen(steuerung: &Fernsteuerung, werkzeug: &str, a: &Angaben) -> Result<Value, String> {
+    let warten = felder::ja(a.0, "warten");
+    match werkzeug {
+        "status" => {
+            let mut status = steuerung.holen("/status")?;
+            let s = Speicher::jetzt();
+            if s.gpu_gesamt > 0.0 {
+                status["gpu_frei_gib"] = gib(s.gpu_frei);
+                status["gpu_gesamt_gib"] = gib(s.gpu_gesamt);
+            }
+            status["ram_frei_gib"] = gib(s.ram_frei);
+            status["ram_gesamt_gib"] = gib(s.ram_gesamt);
+            Ok(status)
+        }
+        "modelle" => steuerung.holen("/modelle"),
+        "modell_analyse" => {
+            let m = a.modell()?;
+            Ok(analyse_json(&m, &Analyse::lesen(&m)?))
+        }
+        "speicherplan" => {
+            let m = a.modell()?;
+            let profil = mit_aenderungen(&a.profil(&m), &a.0["aenderungen"])?;
+            let analyse = Analyse::lesen(&m)?;
+            let plan = plan::planen(&m, &analyse, &profil, plan::messungen_laden().get(&m.id), &Speicher::jetzt());
+            Ok(plan_json(&m, &analyse, &profil, &plan))
+        }
+        "profile" => Ok(json!(konfig::profile_liste(&a.modell()?))),
+        "profil_lesen" => als_json(&a.profil(&a.modell()?)),
+        "profil_speichern" => {
+            let m = a.modell()?;
+            let name = a.noetig("profil")?;
+            if !konfig::profilname_gueltig(name) {
+                return Err("Ungültiger Profilname.".into());
+            }
+            let gibt_es = konfig::profile_liste(&m).iter().any(|n| n == name);
+            let basis = a.text("basis").unwrap_or(if gibt_es { name } else { konfig::STANDARD });
+            let mut p = mit_aenderungen(&konfig::profil_laden(&m, basis), &a.0["werte"])?;
+            p.name = name.to_string();
+            konfig::profil_speichern(&m, &p)?;
+            Ok(json!({"ok": true, "profil": p}))
+        }
+        "starten" | "wechseln" => {
+            let pfad = if werkzeug == "starten" { "/start" } else { "/wechsel" };
+            steuerung.befehlen(pfad, json!({"modell": a.noetig("modell")?, "profil": a.text("profil")}), warten)
+        }
+        "stoppen" => steuerung.befehlen("/stopp", json!({}), false),
+        "neustarten" => steuerung.befehlen("/neustart", json!({}), warten),
+        "protokoll" => {
+            let anzahl = felder::zahl(a.0, "zeilen").unwrap_or(40) as usize;
+            let start = prozess::letzte_zeilen(&kern::log_pfad(), anzahl, |z| !z.contains("unused tensor"));
+            Ok(json!({"steuerung": steuerung.holen("/protokoll").ok(), "start_log": start}))
+        }
+        "messwerte" => als_json(&plan::messungen_laden()),
+        "testanfrage" => testanfrage(steuerung, a),
+        _ => Err(format!("Unbekanntes Werkzeug: {werkzeug}")),
+    }
+}
+
+fn als_json(wert: &impl serde::Serialize) -> Result<Value, String> {
+    serde_json::to_value(wert).map_err(|e| e.to_string())
+}
+
+fn gib(mib: f64) -> Value {
+    json!(mib / 1024.0)
+}
+
+fn mit_aenderungen(p: &Profil, aenderungen: &Value) -> Result<Profil, String> {
+    let mut v = als_json(p)?;
+    if !aenderungen.is_null() {
+        einmischen(&mut v, aenderungen);
+    }
+    serde_json::from_value(v).map_err(|e| format!("Ungültige Profilwerte: {e}"))
+}
+
+/// Uebernimmt nur die genannten Felder, auch in verschachtelten Objekten
+fn einmischen(basis: &mut Value, aenderung: &Value) {
+    match (basis, aenderung) {
+        (Value::Object(b), Value::Object(a)) => a.iter().for_each(|(k, v)| einmischen(b.entry(k.clone()).or_insert(Value::Null), v)),
+        (b, a) => *b = a.clone(),
+    }
+}
+
+fn analyse_json(m: &Modell, a: &Analyse) -> Value {
+    let eingebaut = (a.ple_mib > 0.0).then(|| json!({"typ": a.ple_typ, "gib": gib(a.ple_mib)}));
+    let fassungen: Vec<Value> =
+        a.engramme.iter().map(|f| json!({"schluessel": f.schluessel, "typ": f.typ, "gib": gib(f.mib), "kld_unsloth": f.kld()})).collect();
+    json!({
+        "modell": m.id, "name": m.anzeige(), "datei": m.datei, "dateien": a.dateien,
+        "architektur": a.architektur, "quantisierung": a.haupt_typ,
+        "gewichte_gib": gib(a.gewichte_mib()), "dicht_gib": gib(a.dicht_mib),
+        "experten_gib": gib(a.experten_mib), "moe": a.ist_moe(),
+        "engram_eingebaut": eingebaut, "engram_fassungen": fassungen,
+        "mtp": a.hat_mtp, "kontext_max": a.kontext_max,
+        "attention_schichten": a.attn_schichten, "schichten": a.schichten,
+        "kv_kib_je_token_q8_geschaetzt": a.kv_kib_q8,
+        "sliding_window": a.fenster, "kv_fenster_kib_q8": a.kv_swa_kib_q8,
+        "bildteil_gib": gib(a.mmproj_mib),
+    })
+}
+
+fn plan_json(m: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Value {
+    let teile = |t: &[(Teil, f64)]| -> Vec<Value> { t.iter().map(|(x, mib)| json!({"teil": x.name(), "gib": gib(*mib)})).collect() };
+    let server = llamacpp::server_finden().unwrap_or_default();
+    json!({
+        "modell": m.id, "profil": p.name, "modus": plan.modus.to_string(),
+        "ampel": format!("{:?}", plan.ampel()).to_lowercase(),
+        "gpu_bedarf_gib": gib(plan.gpu_bedarf()), "gpu_frei_gib": gib(plan.speicher.gpu_frei),
+        "ram_bedarf_gib": gib(plan.ram_bedarf()), "ram_frei_gib": gib(plan.speicher.ram_frei),
+        "gpu": teile(&plan.gpu), "ram": teile(&plan.ram), "ssd": teile(&plan.ssd),
+        "experten_cache_mib": plan.cache_mib, "mtp": plan.mtp_an,
+        "bildteil": if !plan.bild_an { "aus" } else if plan.bild_gpu { "gpu" } else { "cpu" },
+        "engram": plan.engram.as_ref().map(|f| json!({"typ": f.typ, "datei": f.pfad, "gib": gib(f.mib)})),
+        "kontext_ganz_auf_gpu_bis": plan.kontext_gpu, "kv_kib_je_token": plan.kv_kib, "kv_quelle": plan.kv_quelle,
+        "hinweise": plan.hinweise,
+        "befehl": startbefehl::als_text(&server, &startbefehl::bauen(m, a, p, plan)),
+        "hinweis_status": "Laeuft dieses Modell gerade, zaehlt sein Speicher als belegt; dann zeigt der Plan zu wenig frei.",
+    })
+}
+
+/// Fragt das laufende Modell direkt und misst dabei das Tempo
+fn testanfrage(steuerung: &Fernsteuerung, a: &Angaben) -> Result<Value, String> {
+    let status = steuerung.holen("/status")?;
+    if !felder::ja(&status, "bereit") {
+        return Err("Kein Modell bereit.".into());
+    }
+    let anfrage = json!({
+        "model": status["modell"],
+        "messages": [{"role": "user", "content": a.noetig("text")?}],
+        "max_tokens": felder::zahl(a.0, "max_tokens").unwrap_or(300),
+        "reasoning_effort": a.text("denken").unwrap_or("low"),
+    });
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", felder::zahl(&status, "port").unwrap_or(8080));
+    let antwort = netz::json(netz::agent_lokal(Duration::from_secs(600)).post(&url).send_json(&anfrage))?;
+    let (nachricht, tempo) = (&antwort["choices"][0]["message"], &antwort["timings"]);
+    Ok(json!({
+        "antwort": nachricht["content"], "denken": nachricht["reasoning_content"],
+        "prompt_token": tempo["prompt_n"], "prompt_tok_s": tempo["prompt_per_second"],
+        "ausgabe_token": tempo["predicted_n"], "ausgabe_tok_s": tempo["predicted_per_second"],
+        "fehler": antwort["error"],
+    }))
+}
+
+// ---------------------------------------------------------------- Laufende Steuerung
+
+/// Spricht mit der Steuer-API und startet die Steuerung, wenn keine laeuft
+struct Fernsteuerung {
+    port: u16,
+}
+
+impl Fernsteuerung {
+    fn url(&self, pfad: &str) -> String {
+        format!("http://127.0.0.1:{}{pfad}", self.port)
     }
 
     fn erreichbar(&self) -> bool {
-        let a = netz::agent_lokal(Duration::from_millis(800));
-        a.get(&format!("http://127.0.0.1:{}/health", self.port)).call().is_ok()
+        netz::agent_lokal(Duration::from_millis(800)).get(&self.url("/health")).call().is_ok()
     }
 
-    /// Steuerung bei Bedarf unsichtbar starten
     fn sicherstellen(&self) -> Result<(), String> {
         if self.erreichbar() {
             return Ok(());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        std::process::Command::new(&exe)
-            .arg("--versteckt")
-            .current_dir(exe.parent().unwrap_or(std::path::Path::new(".")))
-            .spawn()
-            .map_err(|e| format!("Steuerung nicht startbar: {e}"))?;
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(15) {
+        let mut befehl = system::befehl(&exe);
+        befehl.arg("--versteckt").current_dir(exe.parent().unwrap_or(Path::new(".")));
+        befehl.spawn().map_err(|e| format!("Steuerung nicht startbar: {e}"))?;
+        let beginn = Instant::now();
+        while beginn.elapsed() < Duration::from_secs(15) {
             std::thread::sleep(Duration::from_millis(300));
             if self.erreichbar() {
                 return Ok(());
@@ -92,254 +300,55 @@ impl Verbindung {
         Err("Steuerung startet nicht (API nicht erreichbar).".into())
     }
 
-    fn get(&self, pfad: &str) -> Result<Value, String> {
+    fn holen(&self, pfad: &str) -> Result<Value, String> {
         self.sicherstellen()?;
-        let mut r = self.agent.get(&format!("http://127.0.0.1:{}{pfad}", self.port)).call().map_err(|e| e.to_string())?;
-        r.body_mut().read_json::<Value>().map_err(|e| e.to_string())
+        netz::json(netz::agent_lokal(Duration::from_secs(120)).get(&self.url(pfad)).call())
     }
 
-    fn post(&self, pfad: &str, koerper: Value) -> Result<Value, String> {
+    /// Befehl geben; mit `warten` auch abwarten, bis das Modell bereit ist (hoechstens 240 s)
+    fn befehlen(&self, pfad: &str, angaben: Value, warten: bool) -> Result<Value, String> {
         self.sicherstellen()?;
-        let mut r = self.agent.post(&format!("http://127.0.0.1:{}{pfad}", self.port)).send_json(&koerper).map_err(|e| e.to_string())?;
-        r.body_mut().read_json::<Value>().map_err(|e| e.to_string())
+        let mut antwort = netz::json(netz::agent_lokal(Duration::from_secs(120)).post(&self.url(pfad)).send_json(&angaben))?;
+        if warten && felder::ja(&antwort, "ok") {
+            antwort["status"] = self.bereit_abwarten(Duration::from_secs(240));
+        }
+        Ok(antwort)
     }
 
-    fn warten_bereit(&self, sekunden: u64) -> Value {
-        let t = Instant::now();
+    fn bereit_abwarten(&self, frist: Duration) -> Value {
+        let beginn = Instant::now();
         loop {
-            if let Ok(s) = self.get("/status") {
-                let bereit = s.get("bereit").and_then(|b| b.as_bool()).unwrap_or(false);
-                let laeuft = s.get("laeuft").and_then(|b| b.as_bool()).unwrap_or(false);
-                // direkt nach dem Startbefehl meldet die Steuerung "laeuft" erst nach ihrer naechsten Pruefung
-                let anlauf = t.elapsed().as_secs() < 8;
-                if bereit || (!laeuft && !anlauf) || t.elapsed().as_secs() >= sekunden {
-                    let mut s = s;
-                    s["gewartet_s"] = json!(t.elapsed().as_secs());
-                    return s;
-                }
+            let status = self.holen("/status").unwrap_or_default();
+            let fertig = felder::ja(&status, "bereit") || (status.is_object() && !felder::ja(&status, "laeuft"));
+            if fertig || beginn.elapsed() >= frist {
+                let mut status = if status.is_object() { status } else { json!({}) };
+                status["gewartet_s"] = json!(beginn.elapsed().as_secs());
+                return status;
             }
             std::thread::sleep(Duration::from_secs(2));
         }
     }
 }
 
-fn modell_finden(id: &str) -> Result<Modell, String> {
-    konfig::modelle_laden().modelle.into_iter().find(|m| m.id == id).ok_or_else(|| format!("Unbekanntes Modell: {id}"))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn profil_fuer(m: &Modell, name: Option<&str>) -> Profil {
-    match name {
-        Some(n) => konfig::profil_laden(m, n),
-        None => konfig::profil_zuletzt(m),
+    #[test]
+    fn nur_genannte_felder_aendern() {
+        let p = mit_aenderungen(&Profil::default(), &json!({"kontext": 4096, "parameter": {"temp": 0.25}})).unwrap();
+        assert_eq!((p.kontext, p.parameter.temp, p.parameter.top_k), (4096, 0.25, 40));
+        assert_eq!(mit_aenderungen(&p, &Value::Null).unwrap(), p);
+        assert!(mit_aenderungen(&p, &json!({"kontext": "viel"})).unwrap_err().contains("Ungültige Profilwerte"));
     }
-}
 
-fn einmischen(basis: &mut Value, aenderung: &Value) {
-    match (basis, aenderung) {
-        (Value::Object(b), Value::Object(a)) => {
-            for (k, v) in a {
-                einmischen(b.entry(k.clone()).or_insert(Value::Null), v);
-            }
-        }
-        (b, a) => *b = a.clone(),
-    }
-}
-
-fn mit_aenderungen(p: &Profil, aenderungen: Option<&Value>) -> Result<Profil, String> {
-    let Some(a) = aenderungen else { return Ok(p.clone()) };
-    let mut v = serde_json::to_value(p).map_err(|e| e.to_string())?;
-    einmischen(&mut v, a);
-    serde_json::from_value(v).map_err(|e| format!("Ungültige Profilwerte: {e}"))
-}
-
-fn analyse_json(m: &Modell) -> Result<Value, String> {
-    let (a, e) = kern::analyse_holen(m)?;
-    Ok(json!({
-        "modell": m.id, "name": m.anzeige(), "datei": m.datei, "dateien": a.dateien,
-        "architektur": a.architektur, "quantisierung": a.haupt_typ,
-        "gewichte_gib": a.gewichte_mib() / 1024.0, "dicht_gib": a.dicht_mib / 1024.0,
-        "experten_gib": a.experten_mib / 1024.0, "moe": a.ist_moe(),
-        "engram_eingebaut": if a.ple_mib > 0.0 { json!({"typ": a.ple_typ, "gib": a.ple_mib / 1024.0}) } else { Value::Null },
-        "engram_fassungen": e.iter().map(|f| json!({
-            "schluessel": f.schluessel, "typ": f.typ, "gib": f.mib / 1024.0,
-            "kld_unsloth": plan::engram_kld(&f.typ)})).collect::<Vec<_>>(),
-        "mtp": a.hat_mtp, "kontext_max": a.kontext_max,
-        "attention_schichten": a.attn_schichten, "schichten": a.schichten,
-        "kv_kib_je_token_q8_geschaetzt": a.kv_kib_q8_geschaetzt,
-        "sliding_window": a.fenster, "kv_fenster_kib_q8": a.kv_swa_kib_q8,
-        "bildteil_gib": a.mmproj_mib / 1024.0,
-    }))
-}
-
-fn plan_json(m: &Modell, p: &Profil) -> Result<Value, String> {
-    let (a, e) = kern::analyse_holen(m)?;
-    let messungen = plan::messungen_laden();
-    let pl = plan::planen(m, &a, p, &e, messungen.get(&m.id), &plan::Umgebung::jetzt());
-    let teile =
-        |t: &[(plan::Teil, f64)]| -> Vec<Value> { t.iter().map(|(x, mib)| json!({"teil": x.name(), "gib": mib / 1024.0})).collect() };
-    let server = system::llama_server_finden().unwrap_or_default();
-    Ok(json!({
-        "modell": m.id, "profil": p.name, "modus": pl.modus,
-        "ampel": format!("{:?}", pl.ampel()).to_lowercase(),
-        "gpu_bedarf_gib": pl.gpu_bedarf() / 1024.0, "gpu_frei_gib": pl.gpu_frei / 1024.0,
-        "ram_bedarf_gib": pl.ram_bedarf() / 1024.0, "ram_frei_gib": pl.ram_frei / 1024.0,
-        "gpu": teile(&pl.gpu), "ram": teile(&pl.ram), "ssd": teile(&pl.ssd),
-        "experten_cache_mib": pl.cache_mib, "mtp": pl.mtp_an,
-        "bildteil": if !pl.bild_an { "aus" } else if pl.bild_gpu { "gpu" } else { "cpu" },
-        "engram": pl.engram.as_ref().map(|f| json!({"typ": f.typ, "datei": f.pfad, "gib": f.mib / 1024.0})),
-        "kontext_ganz_auf_gpu_bis": pl.kontext_gpu, "kv_kib_je_token": pl.kv_kib, "kv_quelle": pl.kv_quelle,
-        "hinweise": pl.hinweise,
-        "befehl": plan::befehl_text(&server, &plan::argumente(m, &a, p, &pl)),
-        "hinweis_status": "Laeuft dieses Modell gerade, zaehlt sein Speicher als belegt; dann zeigt der Plan zu wenig frei.",
-    }))
-}
-
-fn tail(pfad: &std::path::Path, n: usize) -> Vec<String> {
-    let t = std::fs::read_to_string(pfad).unwrap_or_default();
-    let z: Vec<&str> = t.lines().filter(|l| !l.contains("unused tensor")).collect();
-    z[z.len().saturating_sub(n)..].iter().map(|s| s.to_string()).collect()
-}
-
-fn aufrufen(v: &Verbindung, name: &str, arg: &Value) -> Result<Value, String> {
-    let s = |k: &str| arg.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty());
-    let warten = arg.get("warten").and_then(|x| x.as_bool()).unwrap_or(false);
-    match name {
-        "status" => {
-            let mut st = v.get("/status")?;
-            if let Some(g) = system::gpu() {
-                st["gpu_frei_gib"] = json!(g.frei / 1024.0);
-                st["gpu_gesamt_gib"] = json!(g.gesamt / 1024.0);
-            }
-            let (rg, rf) = system::ram_mib();
-            st["ram_frei_gib"] = json!(rf / 1024.0);
-            st["ram_gesamt_gib"] = json!(rg / 1024.0);
-            Ok(st)
-        }
-        "modelle" => v.get("/modelle"),
-        "modell_analyse" => analyse_json(&modell_finden(s("modell").ok_or("modell fehlt")?)?),
-        "speicherplan" => {
-            let m = modell_finden(s("modell").ok_or("modell fehlt")?)?;
-            let p = mit_aenderungen(&profil_fuer(&m, s("profil")), arg.get("aenderungen"))?;
-            plan_json(&m, &p)
-        }
-        "profile" => Ok(json!(konfig::profile_liste(&modell_finden(s("modell").ok_or("modell fehlt")?)?))),
-        "profil_lesen" => {
-            let m = modell_finden(s("modell").ok_or("modell fehlt")?)?;
-            serde_json::to_value(profil_fuer(&m, s("profil"))).map_err(|e| e.to_string())
-        }
-        "profil_speichern" => {
-            let m = modell_finden(s("modell").ok_or("modell fehlt")?)?;
-            let name = s("profil").ok_or("profil fehlt")?;
-            if !konfig::profilname_gueltig(name) {
-                return Err("Ungültiger Profilname.".into());
-            }
-            let basis_name = s("basis").map(str::to_string).unwrap_or_else(|| {
-                if konfig::profile_liste(&m).iter().any(|n| n == name) { name.to_string() } else { konfig::STANDARD.into() }
-            });
-            let mut p = mit_aenderungen(&konfig::profil_laden(&m, &basis_name), arg.get("werte"))?;
-            p.name = name.to_string();
-            konfig::profil_speichern(&m, &p)?;
-            Ok(json!({"ok": true, "profil": p}))
-        }
-        "starten" | "wechseln" => {
-            let id = s("modell").ok_or("modell fehlt")?;
-            let mut k = json!({"modell": id});
-            if let Some(p) = s("profil") {
-                k["profil"] = json!(p);
-            }
-            let mut r = v.post(if name == "starten" { "/start" } else { "/wechsel" }, k)?;
-            if warten && r.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                r["status"] = v.warten_bereit(240);
-            }
-            Ok(r)
-        }
-        "stoppen" => v.post("/stopp", json!({})),
-        "neustarten" => {
-            let mut r = v.post("/neustart", json!({}))?;
-            if warten && r.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                r["status"] = v.warten_bereit(240);
-            }
-            Ok(r)
-        }
-        "protokoll" => {
-            let n = arg.get("zeilen").and_then(|x| x.as_u64()).unwrap_or(40) as usize;
-            let steuerung = v.get("/protokoll").ok();
-            Ok(json!({"steuerung": steuerung, "start_log": tail(&kern::log_pfad(), n)}))
-        }
-        "messwerte" => serde_json::to_value(plan::messungen_laden()).map_err(|e| e.to_string()),
-        "testanfrage" => {
-            let st = v.get("/status")?;
-            if !st.get("bereit").and_then(|x| x.as_bool()).unwrap_or(false) {
-                return Err("Kein Modell bereit.".into());
-            }
-            let port = st.get("port").and_then(|x| x.as_u64()).unwrap_or(8080);
-            let modell = st.get("modell").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let koerper = json!({
-                "model": modell,
-                "messages": [{"role": "user", "content": s("text").ok_or("text fehlt")?}],
-                "max_tokens": arg.get("max_tokens").and_then(|x| x.as_u64()).unwrap_or(300),
-                "reasoning_effort": s("denken").unwrap_or("low"),
-            });
-            let agent = netz::agent_lokal(Duration::from_secs(600));
-            let mut r =
-                agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions")).send_json(&koerper).map_err(|e| e.to_string())?;
-            let a: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
-            let msg = &a["choices"][0]["message"];
-            Ok(json!({
-                "antwort": msg["content"], "denken": msg.get("reasoning_content"),
-                "prompt_token": a["timings"]["prompt_n"], "prompt_tok_s": a["timings"]["prompt_per_second"],
-                "ausgabe_token": a["timings"]["predicted_n"], "ausgabe_tok_s": a["timings"]["predicted_per_second"],
-                "fehler": a.get("error"),
-            }))
-        }
-        _ => Err(format!("Unbekanntes Werkzeug: {name}")),
-    }
-}
-
-pub fn lauf() {
-    let v = Verbindung::neu();
-    let stdin = std::io::stdin();
-    let mut aus = std::io::stdout().lock();
-    for zeile in stdin.lock().lines() {
-        let Ok(zeile) = zeile else { break };
-        if zeile.trim().is_empty() {
-            continue;
-        }
-        let Ok(anfrage) = serde_json::from_str::<Value>(&zeile) else {
-            let _ = writeln!(aus, "{}", json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}));
-            let _ = aus.flush();
-            continue;
-        };
-        let Some(id) = anfrage.get("id").cloned() else { continue }; // Benachrichtigung
-        let methode = anfrage.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let params = anfrage.get("params").cloned().unwrap_or(json!({}));
-        let ergebnis: Result<Value, (i64, String)> = match methode {
-            "initialize" => Ok(json!({
-                "protocolVersion": params.get("protocolVersion").and_then(|x| x.as_str()).unwrap_or(VERSION),
-                "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "llama-control", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Steuert die lokalen llama.cpp-Modelle über Llama Control. Vor dem Start mit `speicherplan` prüfen, ob es passt (ampel). Laufende Modelle belegen die GPU; `wechseln` stoppt das alte Modell. Nie ohne Auftrag ein Modell stoppen, das jemand benutzt."
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": werkzeuge()})),
-            "tools/call" => {
-                let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let arg = params.get("arguments").cloned().unwrap_or(json!({}));
-                Ok(match aufrufen(&v, name, &arg) {
-                    Ok(wert) => json!({"content": [{"type": "text",
-                        "text": serde_json::to_string_pretty(&wert).unwrap_or_default()}]}),
-                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
-                })
-            }
-            "resources/list" => Ok(json!({"resources": []})),
-            "prompts/list" => Ok(json!({"prompts": []})),
-            _ => Err((-32601, format!("Methode unbekannt: {methode}"))),
-        };
-        let antwort = match ergebnis {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err((c, m)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": c, "message": m}}),
-        };
-        let _ = writeln!(aus, "{antwort}");
-        let _ = aus.flush();
+    #[test]
+    fn unbekanntes_wird_gemeldet() {
+        let f = Fernsteuerung { port: 1 };
+        assert_eq!(beantworten(&f, "ping", &Value::Null), Ok(json!({})));
+        assert!(beantworten(&f, "gibts/nicht", &Value::Null).is_err());
+        let r = beantworten(&f, "tools/call", &json!({"name": "speicherplan", "arguments": {}})).unwrap();
+        assert_eq!((&r["isError"], &r["content"][0]["text"]), (&json!(true), &json!("modell fehlt")));
+        assert_eq!(beantworten(&f, "tools/list", &Value::Null).unwrap()["tools"].as_array().unwrap().len(), 14);
     }
 }

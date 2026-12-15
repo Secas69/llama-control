@@ -7,14 +7,7 @@
 use super::elemente::*;
 use eframe::egui::{self, RichText};
 
-/// Erklaerung und Empfehlung
-pub struct Erklaerung {
-    pub text: &'static str,
-    /// was man nimmt, wenn man es nicht weiss
-    pub rat: &'static str,
-}
-
-/// (Beschriftung, Erklaerung, Empfehlung)
+/// (Beschriftung, Erklaerung, Empfehlung fuer den, der es nicht weiss)
 const BEGRIFFE: &[(&str, &str, &str)] = &[
     // ---- Modellansicht
     (
@@ -199,7 +192,11 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "Hier sucht ComfyUI alle Bildmodelle, auch die seiner Erweiterungen. Darin liegen Unterordner wie checkpoints, loras und vae. Mit einem eigenen Ordner kannst du ComfyUI löschen und neu installieren, ohne Modelle zu verlieren.",
         "Am Anfang so lassen. Ein eigener Ordner lohnt sich, wenn mehrere Programme dieselben Modelle benutzen.",
     ),
-    ("Adresse", "Unter dieser Adresse ist ComfyUI auf deinem PC erreichbar.", "So lassen, außer der Port 8188 ist schon belegt."),
+    (
+        "Adresse von ComfyUI",
+        "Unter dieser Adresse ist ComfyUI auf deinem PC erreichbar.",
+        "So lassen, außer der Port 8188 ist schon belegt.",
+    ),
     (
         "Grafikspeicher",
         "Wie ComfyUI mit dem Speicher der Grafikkarte umgeht. „Modelle behalten“ ist schneller bei vielen Bildern hintereinander, „Minimal“ hilft bei sehr knappem Speicher, „Nur Prozessor“ ist sehr langsam.",
@@ -282,10 +279,6 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
     ),
 ];
 
-pub fn erklaerung(name: &str) -> Option<Erklaerung> {
-    BEGRIFFE.iter().find(|b| b.0 == name).map(|b| Erklaerung { text: b.1, rat: b.2 })
-}
-
 fn schalter_id() -> egui::Id {
     egui::Id::unique("hilfe_an")
 }
@@ -295,25 +288,31 @@ pub fn hilfe_setzen(ctx: &egui::Context, an: bool) {
     ctx.data_mut(|d| d.insert_temp(schalter_id(), an));
 }
 
-pub fn hilfe_an(ui: &egui::Ui) -> bool {
-    ui.data(|d| d.get_temp(schalter_id())).unwrap_or(true)
+/// (Erklaerung, Empfehlung) zu einer Beschriftung; None, wenn es keine gibt oder die Hilfe aus ist
+fn erklaerung(ui: &egui::Ui, name: &str) -> Option<(&'static str, &'static str)> {
+    let an = ui.data(|d| d.get_temp(schalter_id())).unwrap_or(true);
+    BEGRIFFE.iter().find(|b| an && b.0 == name).map(|b| (b.1, b.2))
+}
+
+pub fn gibt_es(ui: &egui::Ui, name: &str) -> bool {
+    erklaerung(ui, name).is_some()
 }
 
 /// Info-Symbol zu einer Beschriftung; Zeigen oder Klicken oeffnet die Erklaerung. Nichts, wenn es keine gibt.
 pub fn info(ui: &mut egui::Ui, name: &str) -> Option<egui::Response> {
-    let e = erklaerung(name).filter(|_| hilfe_an(ui))?;
+    let (text, rat) = erklaerung(ui, name)?;
     let knopf = egui::Button::new(icon(symbol::INFO).size(14.0).weak()).frame(false).min_size(egui::Vec2::splat(18.0));
     let r = ui.add(knopf).on_hover_cursor(egui::CursorIcon::Help);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Hilfe: {name}")));
     let inhalt = |ui: &mut egui::Ui| {
         ui.set_max_width(380.0);
         titel_einfach(ui, name);
-        ui.label(e.text);
-        if !e.rat.is_empty() {
+        ui.label(text);
+        if !rat.is_empty() {
             ui.add_space(2.0);
             let farbe = farben(ui).akzent;
             ui.label(fett("Empfehlung").size(14.5).color(farbe));
-            ui.label(e.rat);
+            ui.label(rat);
         }
     };
     let offen = egui::Popup::from_toggle_button_response(&r).show(inhalt).is_some();
@@ -326,8 +325,7 @@ pub fn einfuehrung(ui: &mut egui::Ui, reiter: &str) -> bool {
     karte(ui, |ui| {
         let mut gelesen = false;
         ui.horizontal(|ui| {
-            let farbe = farben(ui).akzent;
-            ui.label(icon(symbol::INFO).size(18.0).color(farbe));
+            info_symbol(ui, 18.0);
             titel_einfach(ui, e.titel);
             rechts(ui, |ui| gelesen = knopf(ui, true, None, "Verstanden").clicked());
         });
@@ -349,9 +347,9 @@ mod tests {
 
     #[test]
     fn jeder_begriff_kommt_in_der_oberflaeche_vor() {
-        let quellen =
-            [include_str!("modell.rs"), include_str!("mod.rs"), include_str!("dienste/litellm.rs"), include_str!("dienste/comfy.rs")]
-                .concat();
+        let ordner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+        let dateien = crate::system::dateien_unter(&ordner).into_iter().filter(|p| !p.ends_with("hilfe.rs"));
+        let quellen: String = dateien.map(|p| std::fs::read_to_string(p).unwrap()).collect();
         for (name, text, _) in BEGRIFFE {
             assert!(quellen.contains(&format!("\"{name}\"")), "„{name}“ wird nirgends angezeigt");
             assert!(text.len() > 25, "{name}");

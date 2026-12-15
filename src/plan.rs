@@ -1,152 +1,18 @@
-//! Modellanalyse (aus dem GGUF-Kopf), Engram-Fassungen, Speicherplan und Startbefehl.
-//! Gilt fuer jedes Modell; die Werte kommen aus GGUF-Kopf, Messung und Profil.
+//! Speicherplan: was ein Modell mit einem Profil braucht, ob es passt und wie es sich auf GPU, RAM und SSD verteilt.
+//! Die Werte kommen aus dem GGUF-Kopf (`analyse`), der letzten Messung und dem Profil.
 
-use crate::gguf::{self, Gguf};
+use crate::analyse::{Analyse, EngramFassung, engram_waehlen};
 use crate::konfig::{self, Modell, Profil};
-use crate::system;
+use crate::speicher::{Speicher, gb};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::fmt;
 
-const MIB: f64 = 1048576.0;
 /// Treiber, Fragmentierung, CUDA-Graphs. Qwen4 am 05.12. real ~21,6 GB = Gewichte 19,1 + KV + Puffer + Bild;
 /// die 1,6 GB aus qwen4.ps1 glichen nur zu klein angesetzte Gewichte aus.
-pub const RESERVE_MIB: f64 = 512.0;
-
-#[derive(Debug, Clone, Default)]
-pub struct Analyse {
-    pub architektur: String,
-    pub dateien: Vec<PathBuf>,
-    pub dicht_mib: f64,
-    pub experten_mib: f64,
-    pub ple_mib: f64,
-    pub ple_typ: String,
-    pub hat_mtp: bool,
-    pub attn_schichten: u32,
-    pub schichten: u32,
-    pub kv_kib_q8_geschaetzt: f64,
-    /// Sliding-Window-Schichten: KiB je Fenster-Token (q8_0) und Fenstergroesse
-    pub kv_swa_kib_q8: f64,
-    pub fenster: u32,
-    pub kontext_max: u32,
-    pub mmproj_mib: f64,
-    pub haupt_typ: String,
-    /// laut Chat-Template: kennt Werkzeugaufrufe / Denken (Reasoning)
-    pub werkzeuge: bool,
-    pub denken: bool,
-}
-
-impl Analyse {
-    pub fn gewichte_mib(&self) -> f64 {
-        self.dicht_mib + self.experten_mib
-    }
-    pub fn ist_moe(&self) -> bool {
-        self.experten_mib > 0.0
-    }
-}
-
-pub fn analysieren(modell: &Modell) -> Result<Analyse, String> {
-    let g = Gguf::lesen(Path::new(&modell.datei))?;
-    let mut a = Analyse { architektur: g.architektur(), dateien: g.dateien.clone(), ..Analyse::default() };
-    let mut typ_zaehler: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut attn = std::collections::BTreeSet::new();
-    for t in &g.tensoren {
-        let mib = t.bytes as f64 / MIB;
-        if gguf::ist_ple(&t.name) {
-            a.ple_mib += mib;
-            a.ple_typ = gguf::typ_name(t.typ).to_string();
-        } else if gguf::ist_experte(&t.name) {
-            a.experten_mib += mib;
-            *typ_zaehler.entry(t.typ).or_default() += mib;
-        } else {
-            a.dicht_mib += mib;
-            if t.name.starts_with("blk.") {
-                *typ_zaehler.entry(t.typ).or_default() += mib;
-            }
-        }
-        if t.name.ends_with(".attn_k.weight")
-            && let Some(n) = t.name.split('.').nth(1).and_then(|s| s.parse::<u32>().ok())
-        {
-            attn.insert(n);
-        }
-    }
-    if let Some((typ, _)) = typ_zaehler.iter().max_by(|a, b| a.1.total_cmp(b.1)) {
-        a.haupt_typ = gguf::typ_name(*typ).to_string();
-    }
-    a.schichten = g.arch_zahl("block_count").unwrap_or(0.0) as u32;
-    a.hat_mtp = g.arch_zahl("nextn_predict_layers").unwrap_or(0.0) > 0.0;
-    a.kontext_max = g.arch_zahl("context_length").unwrap_or(0.0) as u32;
-    if let Some(vorlage) = g.meta.get("tokenizer.chat_template").and_then(|w| w.text()) {
-        a.werkzeuge = vorlage.contains("tools") || vorlage.contains("tool_call");
-        a.denken = ["<think>", "reasoning_content", "enable_thinking", "<|channel|>"].iter().any(|s| vorlage.contains(s));
-    }
-    if attn.is_empty() {
-        attn = (0..a.schichten).collect();
-    }
-    a.attn_schichten = attn.len() as u32;
-    let koepfe = g.arch_zahl("attention.head_count").unwrap_or(1.0).max(1.0);
-    let kv_koepfe = g.arch_zahl("attention.head_count_kv").unwrap_or(koepfe);
-    let breite = g.arch_zahl("embedding_length").unwrap_or(4096.0);
-    let k_len = g.arch_zahl("attention.key_length").unwrap_or(breite / koepfe);
-    let v_len = g.arch_zahl("attention.value_length").unwrap_or(k_len);
-    let k_swa = g.arch_zahl("attention.key_length_swa").unwrap_or(k_len);
-    let v_swa = g.arch_zahl("attention.value_length_swa").unwrap_or(v_len);
-    // Sliding Window: Muster je Schicht (1 = lokal) oder bei Gemma 3 fest 5 lokal : 1 global
-    a.fenster = g.arch_zahl("attention.sliding_window").unwrap_or(0.0) as u32;
-    let arch = a.architektur.clone();
-    let muster: Option<Vec<bool>> = g.meta.get(&format!("{arch}.attention.sliding_window_pattern")).and_then(|w| match w {
-        gguf::Wert::Liste(l) => Some(
-            l.iter()
-                .map(|x| match x {
-                    gguf::Wert::Bool(b) => *b,
-                    other => other.zahl().unwrap_or(0.0) != 0.0,
-                })
-                .collect(),
-        ),
-        _ => None,
-    });
-    let ist_lokal = |n: u32| -> bool {
-        if a.fenster == 0 {
-            return false;
-        }
-        match &muster {
-            Some(m) => m.get(n as usize).copied().unwrap_or(false),
-            None if arch.starts_with("gemma3") => n % 6 != 5,
-            None => false,
-        }
-    };
-    // Schleifen-Modelle (Inkling): Schichten [start, end) laufen count-mal
-    let schleife = (
-        g.arch_zahl("loop.start").unwrap_or(0.0) as u32,
-        g.arch_zahl("loop.end").unwrap_or(0.0) as u32,
-        g.arch_zahl("loop.count").unwrap_or(1.0).max(1.0),
-    );
-    // q8_0: 34 Byte je 32 Werte
-    let (mut global, mut lokal) = (0.0, 0.0);
-    for &n in &attn {
-        let mal = if n >= schleife.0 && n < schleife.1 { schleife.2 } else { 1.0 };
-        if ist_lokal(n) {
-            lokal += mal * kv_koepfe * (k_swa + v_swa) * 34.0 / 32.0;
-        } else {
-            global += mal * kv_koepfe * (k_len + v_len) * 34.0 / 32.0;
-        }
-    }
-    a.kv_kib_q8_geschaetzt = global / 1024.0;
-    a.kv_swa_kib_q8 = lokal / 1024.0;
-    if let Some(m) = &modell.mmproj {
-        a.mmproj_mib = std::fs::metadata(m).map(|x| x.len() as f64 / MIB).unwrap_or(0.0);
-    }
-    Ok(a)
-}
-
-/// Faktor gegenueber q8_0 fuer den KV-Cache
-pub fn kv_faktor(kv: &str) -> f64 {
-    match kv {
-        "f16" => 2.0 / (34.0 / 32.0),
-        "q4_0" => (18.0 / 32.0) / (34.0 / 32.0),
-        _ => 1.0,
-    }
-}
+const RESERVE_MIB: f64 = 512.0;
+/// kleiner wird der Experten-Cache nie angelegt
+const CACHE_MINDESTENS_MIB: f64 = 2000.0;
 
 // ---------------------------------------------------------------- Messwerte
 
@@ -169,19 +35,19 @@ pub struct Messung {
 
 impl Messung {
     /// (KiB je Token bei q8_0, fester Anteil in MiB) fuer die globalen Schichten; der Fensteranteil ist abgezogen
-    pub fn kv_anteile(&self, a: &Analyse) -> Option<(f64, f64)> {
+    fn kv_anteile(&self, a: &Analyse) -> Option<(f64, f64)> {
         if self.kontext == 0 || self.kv_mib <= 0.0 {
             return None;
         }
         let faktor = kv_faktor(&self.kv);
         let kontext = self.kontext as f64;
-        let kv = (self.kv_mib - swa_mib(a, self.kontext, self.ubatch) * faktor).max(0.0);
+        let kv = (self.kv_mib - fenster_mib(a, self.kontext, self.ubatch) * faktor).max(0.0);
         let (kv, fest) = match self.rs_mib {
             Some(rs) => (kv, rs),
             // Alte Messung eines Modells mit rekurrenten Schichten: was ueber die Schaetzung aus dem GGUF
             // hinausgeht, ist deren Zustandspuffer
-            None if a.attn_schichten < a.schichten && a.kv_kib_q8_geschaetzt > 0.0 => {
-                let geschaetzt = a.kv_kib_q8_geschaetzt * faktor * kontext / 1024.0;
+            None if a.attn_schichten < a.schichten && a.kv_kib_q8 > 0.0 => {
+                let geschaetzt = a.kv_kib_q8 * faktor * kontext / 1024.0;
                 (kv.min(geschaetzt), (kv - geschaetzt).max(0.0))
             }
             None => (kv, 0.0),
@@ -190,8 +56,17 @@ impl Messung {
     }
 }
 
-/// fester KV-Anteil der Sliding-Window-Schichten (q8_0, MiB)
-pub fn swa_mib(a: &Analyse, kontext: u32, ubatch: i32) -> f64 {
+/// Groesse des KV-Cache gegenueber q8_0
+fn kv_faktor(kv: &str) -> f64 {
+    match kv {
+        "f16" => 2.0 / (34.0 / 32.0),
+        "q4_0" => (18.0 / 32.0) / (34.0 / 32.0),
+        _ => 1.0,
+    }
+}
+
+/// KV-Cache der Sliding-Window-Schichten (q8_0): waechst nur, bis das Fenster voll ist
+fn fenster_mib(a: &Analyse, kontext: u32, ubatch: i32) -> f64 {
     if a.fenster == 0 || a.kv_swa_kib_q8 <= 0.0 {
         return 0.0;
     }
@@ -221,11 +96,10 @@ pub struct Puffer {
 /// Puffergroessen aus dem Startprotokoll
 pub fn protokoll_auswerten(text: &str) -> Option<Puffer> {
     let re = regex::Regex::new(r"(?i)(CUDA\d+)[^\n]*?\b(model|KV|compute|RS)\b[^\n]*?buffer size\s*=\s*([\d.]+)\s*MiB").ok()?;
-    let mut p = Puffer::default();
-    let mut treffer = false;
+    let mut puffer = None;
     for c in re.captures_iter(text) {
+        let p = puffer.get_or_insert_with(Puffer::default);
         let wert: f64 = c[3].parse().unwrap_or(0.0);
-        treffer = true;
         match c[2].to_lowercase().as_str() {
             "model" => p.modell += wert,
             "kv" => p.kv += wert,
@@ -233,103 +107,35 @@ pub fn protokoll_auswerten(text: &str) -> Option<Puffer> {
             _ => p.rechen += wert,
         }
     }
-    treffer.then_some(p)
-}
-
-// ---------------------------------------------------------------- Engram
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct EngramFassung {
-    /// "eingebaut" oder Dateipfad
-    pub schluessel: String,
-    pub typ: String,
-    pub mib: f64,
-    pub pfad: Option<PathBuf>,
-}
-
-impl EngramFassung {
-    pub fn titel(&self) -> String {
-        match &self.pfad {
-            None => format!("{} (im Modell)", self.typ),
-            Some(p) => format!("{} · {}", self.typ, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-        }
-    }
-}
-
-/// KLD laut Unsloth (Qwen4, gemessen mit UD-Q4_K_XL) – nur als Anhaltspunkt
-pub fn engram_kld(typ: &str) -> Option<f64> {
-    match typ {
-        "IQ4_NL" => Some(0.0375),
-        "Q5_1" => Some(0.0358),
-        "Q8_0" => Some(0.0352),
-        "BF16" | "F16" => Some(0.0352),
-        _ => None,
-    }
-}
-
-pub fn engram_fassungen(modell: &Modell, a: &Analyse) -> Vec<EngramFassung> {
-    let mut liste = Vec::new();
-    if a.ple_mib > 0.0 {
-        liste.push(EngramFassung { schluessel: "eingebaut".into(), typ: a.ple_typ.clone(), mib: a.ple_mib, pfad: None });
-    }
-    let Some(ordner) = Path::new(&modell.datei).parent() else { return liste };
-    let mut kandidaten = Vec::new();
-    for o in [ordner.to_path_buf(), ordner.join("engram")] {
-        for e in std::fs::read_dir(&o).into_iter().flatten().flatten() {
-            let p = e.path();
-            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if name.ends_with(".gguf_file") || (name.contains("engram") && name.ends_with(".gguf")) {
-                kandidaten.push(p);
-            }
-        }
-    }
-    // zusaetzlich in modelle.json genannte Engram-Dateien (z. B. aus einem anderen Modellordner)
-    for extra in &modell.engram_dateien {
-        let p = PathBuf::from(extra);
-        if p.exists() && !kandidaten.contains(&p) {
-            kandidaten.push(p);
-        }
-    }
-    for p in kandidaten {
-        if a.dateien.iter().any(|d| d == &p) {
-            continue;
-        }
-        if let Ok(g) = Gguf::einzeln(&p)
-            && g.ist_nur_ple()
-        {
-            let t = &g.tensoren[0];
-            liste.push(EngramFassung {
-                schluessel: p.to_string_lossy().into_owned(),
-                typ: gguf::typ_name(t.typ).to_string(),
-                mib: t.bytes as f64 / MIB,
-                pfad: Some(p),
-            });
-        }
-    }
-    liste
-}
-
-pub fn engram_waehlen<'a>(liste: &'a [EngramFassung], wunsch: &str) -> Option<&'a EngramFassung> {
-    if liste.is_empty() {
-        return None;
-    }
-    if wunsch == "auto" {
-        // genaueste Fassung = groesste Datei
-        return liste.iter().max_by(|a, b| a.mib.total_cmp(&b.mib));
-    }
-    liste.iter().find(|f| f.schluessel == wunsch).or_else(|| liste.first())
+    puffer
 }
 
 // ---------------------------------------------------------------- Plan
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ampel {
-    #[default]
     Gruen,
     Gelb,
     Rot,
 }
 
+/// Wo die Gewichte liegen
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Modus {
+    /// alles im Grafikspeicher
+    #[default]
+    Gpu,
+    /// die Experten im RAM, die gerade gebrauchten in einem Cache auf der GPU
+    Cache,
+}
+
+impl fmt::Display for Modus {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(if *self == Modus::Cache { "cache" } else { "gpu" })
+    }
+}
+
+/// Wofuer Speicher gebraucht wird
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Teil {
     Dicht,
@@ -357,21 +163,24 @@ impl Teil {
     }
 }
 
+/// Teile und ihre Groesse in MiB
+pub type Teile = Vec<(Teil, f64)>;
+
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
-    pub modus: String,
-    pub gpu: Vec<(Teil, f64)>,
-    pub ram: Vec<(Teil, f64)>,
-    pub ssd: Vec<(Teil, f64)>,
-    pub gpu_frei: f64,
-    pub gpu_gesamt: f64,
-    pub ram_frei: f64,
-    pub ram_gesamt: f64,
+    pub modus: Modus,
+    pub gpu: Teile,
+    pub ram: Teile,
+    pub ssd: Teile,
+    /// Speicherlage, fuer die der Plan gilt
+    pub speicher: Speicher,
+    /// Groesse des Experten-Cache; 0 ohne Cache
     pub cache_mib: f64,
     pub mtp_an: bool,
     pub bild_an: bool,
     pub bild_gpu: bool,
     pub engram: Option<EngramFassung>,
+    /// KV-Cache je Token in der gewaehlten Genauigkeit
     pub kv_kib: f64,
     pub kv_quelle: &'static str,
     pub rechen_quelle: &'static str,
@@ -386,21 +195,23 @@ impl Plan {
     pub fn summe(teile: &[(Teil, f64)]) -> f64 {
         teile.iter().map(|t| t.1).sum()
     }
+
     pub fn gpu_bedarf(&self) -> f64 {
         Self::summe(&self.gpu)
     }
+
     pub fn ram_bedarf(&self) -> f64 {
         Self::summe(&self.ram)
     }
+
     pub fn ampel(&self) -> Ampel {
-        let g = self.gpu_bedarf();
-        let r = self.ram_bedarf();
+        let (gpu, ram) = (self.gpu_bedarf(), self.ram_bedarf());
+        let (gpu_frei, ram_frei) = (self.speicher.gpu_frei, self.speicher.ram_frei);
         // eingeblendete Experten (mmap) darf Windows verdraengen: nur "knapp", nie "passt nicht"
         let weich: f64 = self.ram.iter().filter(|t| t.0 == Teil::Experten).map(|t| t.1).sum();
-        let hart = r - weich;
-        if g > self.gpu_frei * 1.03 || hart > self.ram_frei * 1.05 {
+        if gpu > gpu_frei * 1.03 || ram - weich > ram_frei * 1.05 {
             Ampel::Rot
-        } else if g > self.gpu_frei || r > self.ram_frei * 0.9 {
+        } else if gpu > gpu_frei || ram > ram_frei * 0.9 {
             Ampel::Gelb
         } else {
             Ampel::Gruen
@@ -408,157 +219,79 @@ impl Plan {
     }
 }
 
-pub struct Umgebung {
-    pub gpu_frei: f64,
-    pub gpu_gesamt: f64,
-    pub ram_frei: f64,
-    pub ram_gesamt: f64,
+/// Was ausser Gewichten und Bildteil auf die GPU muss (MiB)
+struct Nebenbedarf {
+    kv: f64,
+    /// davon der Anteil, der mit dem Kontext waechst
+    kv_wachsend: f64,
+    rechen: f64,
+    reserve: f64,
 }
 
-impl Umgebung {
-    /// Speicherlage in diesem Augenblick
-    pub fn jetzt() -> Umgebung {
-        let gpu = system::gpu();
-        let (ram_gesamt, ram_frei) = system::ram_mib();
-        Umgebung {
-            gpu_frei: gpu.as_ref().map_or(0.0, |g| g.frei),
-            gpu_gesamt: gpu.as_ref().map_or(0.0, |g| g.gesamt),
-            ram_frei,
-            ram_gesamt,
-        }
-    }
-}
-
-pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassung], messung: Option<&Messung>, u: &Umgebung) -> Plan {
-    let mut plan =
-        Plan { gpu_frei: u.gpu_frei, gpu_gesamt: u.gpu_gesamt, ram_frei: u.ram_frei, ram_gesamt: u.ram_gesamt, ..Plan::default() };
-    // KV je Token: Messung > Eintrag in modelle.json > Schaetzung aus dem GGUF
-    let ((kib_q8, kv_fest), quelle) = if let Some(k) = messung.and_then(|m| m.kv_anteile(a)) {
-        (k, "gemessen")
-    } else if let Some(k) = modell.kv_kib_je_token {
-        ((k, 0.0), "modelle.json")
-    } else {
-        ((a.kv_kib_q8_geschaetzt, 0.0), "geschätzt")
-    };
-    plan.kv_kib = kib_q8 * kv_faktor(&p.kv);
-    plan.kv_quelle = quelle;
-    let kv_kontext = p.kontext as f64 * plan.kv_kib / 1024.0;
-    let kv = kv_kontext + kv_fest + swa_mib(a, p.kontext, p.parameter.ubatch) * kv_faktor(&p.kv);
-    let ub = p.parameter.ubatch.max(64) as f64;
-    let rechen = match messung {
-        Some(m) if m.rechen_mib > 0.0 && m.ubatch > 0 => {
-            plan.rechen_quelle = "gemessen";
-            m.rechen_mib * ub / m.ubatch as f64
-        }
-        _ => {
-            plan.rechen_quelle = "geschätzt";
-            (950.0 * ub / 2048.0).max(250.0)
-        }
-    };
-    plan.bild_an = !p.ohne_bild && a.mmproj_mib > 0.0;
-    let bild = if plan.bild_an { a.mmproj_mib } else { 0.0 };
-
-    let mut rechen = rechen;
-    let mut reserve = RESERVE_MIB;
-    // Gibt es eine Messung, bei der alles auf der GPU lag, gilt deren Gesamtsumme (auf den Kontext
-    // hochgerechnet). Das Protokoll listet MTP-Puffer doppelt; der Rest wird zur Reserve.
-    let gemessen_voll = messung
-        .filter(|m| m.gpu_modell_mib >= 0.9 * a.gewichte_mib() && m.gpu_gesamt_mib > 0.0)
-        .map(|m| m.gpu_gesamt_mib + (p.kontext as f64 - m.kontext as f64) * plan.kv_kib / 1024.0);
-    if let Some(g) = gemessen_voll {
-        let rest = g - (a.gewichte_mib() + kv + rechen);
-        if rest >= 0.0 {
-            reserve = rest;
-        } else {
-            rechen = (rechen + rest).max(0.0);
-            reserve = 0.0;
-        }
-        plan.rechen_quelle = "aus Gesamtmessung";
-    }
-    let voll = a.gewichte_mib() + kv + rechen + reserve;
-    plan.fehlt_gpu = (voll - u.gpu_frei).max(0.0);
+pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung>, speicher: &Speicher) -> Plan {
+    let mut plan = Plan { speicher: *speicher, ..Plan::default() };
+    let frei = speicher.gpu_frei;
+    let neben = nebenbedarf(modell, a, p, messung, &mut plan);
+    let ganz = a.gewichte_mib() + neben.kv + neben.rechen + neben.reserve;
+    plan.fehlt_gpu = (ganz - frei).max(0.0);
     // wie viel Kontext ganz auf die GPU passt, wenn alles andere bleibt (der Bildteil darf auf die CPU)
     if plan.kv_kib > 0.0 {
-        let token = (u.gpu_frei - (voll - kv_kontext)) * 1024.0 / plan.kv_kib;
+        let token = (frei - (ganz - neben.kv_wachsend)) * 1024.0 / plan.kv_kib;
         let grenze = if a.kontext_max > 0 { a.kontext_max } else { u32::MAX };
         plan.kontext_gpu = ((token.max(0.0) as u64).min(grenze as u64) / 1024 * 1024) as u32;
     }
-    let modus = match p.modus.as_str() {
-        "gpu" => "gpu",
-        "cache" if a.ist_moe() => "cache",
-        "cache" => "gpu",
-        _ => {
-            let bild_gpu = if p.bild_ort == "cpu" { 0.0 } else { bild };
-            // lieber den Bildteil auf die CPU als in den (viel langsameren) Experten-Cache
-            if voll + bild_gpu <= u.gpu_frei || voll <= u.gpu_frei || !a.ist_moe() { "gpu" } else { "cache" }
-        }
+
+    plan.modus = match p.modus.as_str() {
+        _ if !a.ist_moe() => Modus::Gpu,
+        "gpu" => Modus::Gpu,
+        "cache" => Modus::Cache,
+        // lieber den Bildteil auf die CPU als in den (viel langsameren) Experten-Cache
+        _ if ganz <= frei => Modus::Gpu,
+        _ => Modus::Cache,
     };
-    plan.modus = modus.into();
-    plan.bild_gpu = plan.bild_an
-        && match p.bild_ort.as_str() {
-            "gpu" => true,
-            "cpu" => false,
-            _ => modus == "gpu" && (p.modus != "auto" || voll + bild <= u.gpu_frei),
-        };
+    let auf_gpu = plan.modus == Modus::Gpu;
     plan.mtp_an = a.hat_mtp
         && match p.mtp.as_str() {
             "an" => true,
             "aus" => false,
-            _ => modus == "gpu",
+            _ => auf_gpu,
+        };
+    plan.bild_an = !p.ohne_bild && a.mmproj_mib > 0.0;
+    plan.bild_gpu = plan.bild_an
+        && match p.bild_ort.as_str() {
+            "gpu" => true,
+            "cpu" => false,
+            _ => auf_gpu && (p.modus != "auto" || ganz + a.mmproj_mib <= frei),
         };
 
-    if modus == "gpu" {
-        plan.gpu.push((Teil::Dicht, a.dicht_mib));
+    plan.gpu.push((Teil::Dicht, a.dicht_mib));
+    let reserve = if auf_gpu {
         if a.ist_moe() {
             plan.gpu.push((Teil::Experten, a.experten_mib));
-        }
-        if !a.ist_moe() && voll > u.gpu_frei {
+        } else if ganz > frei {
             plan.hinweise
                 .push("Das Modell passt nicht ganz in den freien Grafikspeicher. Kontext verkleinern oder GPU-Layer senken.".into());
         }
+        neben.reserve
     } else {
-        let mut fest = a.dicht_mib + kv + rechen + reserve.max(RESERVE_MIB);
-        if plan.bild_gpu {
-            fest += bild;
-        }
-        let mut cache = if p.cache_mib > 0 { p.cache_mib as f64 } else { (u.gpu_frei - fest).min(a.experten_mib) };
-        if cache < 2000.0 {
-            plan.hinweise.push(format!(
-                "Nur {} GB Grafikspeicher frei: der Experten-Cache wird sehr klein, das Modell wird langsam.",
-                system::gb(u.gpu_frei)
-            ));
-            cache = 2000.0;
-        }
-        plan.cache_mib = cache.floor();
-        plan.gpu.push((Teil::Dicht, a.dicht_mib));
-        plan.gpu.push((Teil::Cache, plan.cache_mib));
-        plan.ram.push((Teil::Experten, a.experten_mib));
-        if a.experten_mib > u.ram_frei {
-            plan.hinweise.push(format!(
-                "Die Experten ({} GB) passen nicht in den freien RAM ({} GB) und werden teils von der SSD nachgelesen. Das wird langsam.",
-                system::gb(a.experten_mib),
-                system::gb(u.ram_frei)
-            ));
-        }
-    }
-    plan.gpu.push((Teil::Kv, kv));
-    plan.gpu.push((Teil::Rechen, rechen));
+        let reserve = neben.reserve.max(RESERVE_MIB);
+        let bild = if plan.bild_gpu { a.mmproj_mib } else { 0.0 };
+        let platz = frei - (a.dicht_mib + neben.kv + neben.rechen + reserve + bild);
+        cache_planen(&mut plan, a, p, platz);
+        reserve
+    };
+    plan.gpu.push((Teil::Kv, neben.kv));
+    plan.gpu.push((Teil::Rechen, neben.rechen));
     if plan.bild_an {
-        if plan.bild_gpu {
-            plan.gpu.push((Teil::Bild, bild));
-        } else {
-            plan.ram.push((Teil::Bild, bild));
-        }
+        let ort = if plan.bild_gpu { &mut plan.gpu } else { &mut plan.ram };
+        ort.push((Teil::Bild, a.mmproj_mib));
     }
-    plan.gpu.push((Teil::Reserve, if modus == "gpu" { reserve } else { reserve.max(RESERVE_MIB) }));
+    plan.gpu.push((Teil::Reserve, reserve));
 
-    plan.engram = engram_waehlen(engramme, &p.engram).cloned();
+    plan.engram = engram_waehlen(&a.engramme, &p.engram).cloned();
     if let Some(e) = &plan.engram {
-        if p.engram_ablage == "ram" {
-            plan.ram.push((Teil::Engram, e.mib));
-        } else {
-            plan.ssd.push((Teil::Engram, e.mib));
-        }
+        let ort = if p.engram_ablage == "ram" { &mut plan.ram } else { &mut plan.ssd };
+        ort.push((Teil::Engram, e.mib));
     }
     if p.kontext > a.kontext_max && a.kontext_max > 0 {
         plan.hinweise.push(format!("Kontext über dem Trainingswert des Modells ({}).", a.kontext_max));
@@ -566,84 +299,59 @@ pub fn planen(modell: &Modell, a: &Analyse, p: &Profil, engramme: &[EngramFassun
     plan
 }
 
-/// Argumente fuer llama-server (ohne den Programmnamen)
-pub fn argumente(modell: &Modell, a: &Analyse, p: &Profil, plan: &Plan) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    let mut add = |teile: &[&str]| v.extend(teile.iter().map(|s| s.to_string()));
-    let pa = &p.parameter;
-    add(&["-m", &modell.datei]);
-    if let Some(e) = &plan.engram {
-        if let Some(pfad) = &e.pfad {
-            add(&["--ple", &pfad.to_string_lossy()]);
-        }
-        add(&["--lazy-mode", if p.engram_ablage == "ram" { "off" } else { "on" }]);
-        add(&["-ot", "per_layer_token_embd=CPU"]);
-    }
-    // Ganz auf der GPU: ohne mmap laden, sonst bleibt die Modelldatei im RAM eingeblendet.
-    // Im Cache-Modus liegen die Experten bewusst eingeblendet im RAM (mmap).
-    let lade = if plan.modus == "cache" || pa.ngl < 999 { "mmap" } else { "none" };
-    add(&["--load-mode", lade]);
-    let cram = p.cache_ram_mib.to_string();
-    add(&["--cache-ram", &cram, "-lv", "4"]);
-    let ngl = pa.ngl.to_string();
-    let ctx = p.kontext.to_string();
-    let b = pa.batch.to_string();
-    let ub = pa.ubatch.to_string();
-    let t = pa.threads.to_string();
-    let tb = pa.threads_batch.to_string();
-    let port = p.port.to_string();
-    add(&["-ngl", &ngl, "--fit", "off", "-np", "1", "-fa", &pa.flash]);
-    add(&["-ctk", &p.kv, "-ctv", &p.kv, "-c", &ctx, "-b", &b, "-ub", &ub, "-t", &t, "-tb", &tb]);
-    add(&["--host", "127.0.0.1", "--port", &port, "--alias", &modell.id, "--jinja", "--metrics"]);
-    if plan.modus == "cache" {
-        let cache = format!("{}", plan.cache_mib as u64);
-        // faellt fast alles in den Cache, soll jeder Fehlgriff ihn fuellen (Anteil 0)
-        let anteil = if plan.cache_mib >= 0.9 * a.experten_mib { 0.0 } else { p.cpu_share };
-        let share = format!("{anteil:.2}");
-        add(&["-cmoe", "--moe-cache-mib", &cache, "--moe-cache-cpu-share", &share]);
-    }
-    if plan.bild_an
-        && let Some(m) = &modell.mmproj
-    {
-        add(&["--mmproj", m]);
-        if !plan.bild_gpu {
-            add(&["--no-mmproj-offload"]);
-        }
-    }
-    if plan.mtp_an {
-        let n = p.mtp_n.max(1).to_string();
-        add(&["--spec-type", "draft-mtp", "--spec-draft-n-max", &n]);
-    }
-    let zahl = |x: f32| format!("{x}");
-    if p.denken {
-        let (temp, top_p, top_k, min_p) = (zahl(pa.temp), zahl(pa.top_p), pa.top_k.to_string(), zahl(pa.min_p));
-        add(&["--temp", &temp, "--top-p", &top_p, "--top-k", &top_k, "--min-p", &min_p]);
-        let (rep, pres, freq) = (zahl(pa.repeat_penalty), zahl(pa.presence_penalty), zahl(pa.frequency_penalty));
-        add(&["--repeat-penalty", &rep, "--presence-penalty", &pres, "--frequency-penalty", &freq]);
+/// KV-Cache, Rechenpuffer und Reserve: gemessen, wenn das Modell schon einmal lief, sonst geschaetzt
+fn nebenbedarf(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung>, plan: &mut Plan) -> Nebenbedarf {
+    // KV je Token: Messung > Eintrag in modelle.json > Schaetzung aus dem GGUF
+    let ((kib_q8, kv_fest), quelle) = if let Some(k) = messung.and_then(|m| m.kv_anteile(a)) {
+        (k, "gemessen")
+    } else if let Some(k) = modell.kv_kib_je_token {
+        ((k, 0.0), "modelle.json")
     } else {
-        let s = &p.ohne_denken;
-        let (temp, top_p, top_k, min_p, pres) = (zahl(s.temp), zahl(s.top_p), s.top_k.to_string(), zahl(s.min_p), zahl(s.presence_penalty));
-        add(&["--reasoning", "off", "--temp", &temp, "--top-p", &top_p, "--top-k", &top_k, "--min-p", &min_p]);
-        add(&["--presence-penalty", &pres]);
-    }
-    let seed = pa.seed.to_string();
-    let n = pa.n_predict.to_string();
-    add(&["--seed", &seed, "-n", &n]);
-    v.extend(crate::argumente::teilen(&p.extra));
-    v
+        ((a.kv_kib_q8, 0.0), "geschätzt")
+    };
+    let faktor = kv_faktor(&p.kv);
+    plan.kv_kib = kib_q8 * faktor;
+    plan.kv_quelle = quelle;
+    let kv_wachsend = p.kontext as f64 * plan.kv_kib / 1024.0;
+    let kv = kv_wachsend + kv_fest + fenster_mib(a, p.kontext, p.parameter.ubatch) * faktor;
+
+    let ubatch = p.parameter.ubatch.max(64) as f64;
+    let (rechen, quelle) = match messung {
+        Some(m) if m.rechen_mib > 0.0 && m.ubatch > 0 => (m.rechen_mib * ubatch / m.ubatch as f64, "gemessen"),
+        _ => ((950.0 * ubatch / 2048.0).max(250.0), "geschätzt"),
+    };
+    plan.rechen_quelle = quelle;
+
+    // Gibt es eine Messung, bei der alles auf der GPU lag, gilt deren Gesamtsumme (auf den Kontext
+    // hochgerechnet). Das Protokoll listet MTP-Puffer doppelt; der Rest wird zur Reserve.
+    let voll_gemessen = messung.filter(|m| m.gpu_modell_mib >= 0.9 * a.gewichte_mib() && m.gpu_gesamt_mib > 0.0);
+    let Some(m) = voll_gemessen else { return Nebenbedarf { kv, kv_wachsend, rechen, reserve: RESERVE_MIB } };
+    plan.rechen_quelle = "aus Gesamtmessung";
+    let gesamt = m.gpu_gesamt_mib + (p.kontext as f64 - m.kontext as f64) * plan.kv_kib / 1024.0;
+    let rest = gesamt - (a.gewichte_mib() + kv + rechen);
+    Nebenbedarf { kv, kv_wachsend, rechen: (rechen + rest.min(0.0)).max(0.0), reserve: rest.max(0.0) }
 }
 
-pub fn befehl_text(server: &Path, args: &[String]) -> String {
-    let mut s = format!("\"{}\"", server.display());
-    for a in args {
-        if a.contains(' ') {
-            s.push_str(&format!(" \"{a}\""));
-        } else {
-            s.push(' ');
-            s.push_str(a);
-        }
+/// Experten in den RAM, dazu ein Cache auf der GPU im Platz, der dort bleibt
+fn cache_planen(plan: &mut Plan, a: &Analyse, p: &Profil, platz: f64) {
+    let mut cache = if p.cache_mib > 0 { p.cache_mib as f64 } else { platz.min(a.experten_mib) };
+    if cache < CACHE_MINDESTENS_MIB {
+        cache = CACHE_MINDESTENS_MIB;
+        plan.hinweise.push(format!(
+            "Nur {} GB Grafikspeicher frei: der Experten-Cache wird sehr klein, das Modell wird langsam.",
+            gb(plan.speicher.gpu_frei)
+        ));
     }
-    s
+    plan.cache_mib = cache.floor();
+    plan.gpu.push((Teil::Cache, plan.cache_mib));
+    plan.ram.push((Teil::Experten, a.experten_mib));
+    if a.experten_mib > plan.speicher.ram_frei {
+        plan.hinweise.push(format!(
+            "Die Experten ({} GB) passen nicht in den freien RAM ({} GB) und werden teils von der SSD nachgelesen. Das wird langsam.",
+            gb(a.experten_mib),
+            gb(plan.speicher.ram_frei)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -657,16 +365,16 @@ mod tests {
             experten_mib: 17_200.0,
             attn_schichten: 11,
             schichten: 41,
-            kv_kib_q8_geschaetzt: 11.7,
+            kv_kib_q8: 11.7,
             kontext_max: 1_048_576,
             ..Default::default()
         }
     }
 
     fn rechnen(kontext: u32, gpu_frei: f64, m: &Messung) -> Plan {
-        let u = Umgebung { gpu_frei, gpu_gesamt: 24_576.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0 };
+        let s = Speicher { gpu_frei, gpu_gesamt: 24_576.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
         let p = Profil { kontext, ..Default::default() };
-        planen(&Modell::default(), &analyse(), &p, &[], Some(m), &u)
+        planen(&Modell::default(), &analyse(), &p, Some(m), &s)
     }
 
     fn kv(p: &Plan) -> f64 {
@@ -694,12 +402,27 @@ mod tests {
         for frei in [21_500.0, 22_500.0, 23_500.0] {
             let k = rechnen(65_536, frei, &alt()).kontext_gpu;
             assert!(k >= 2048, "{frei}: {k}");
-            assert_eq!(rechnen(k, frei, &alt()).modus, "gpu", "{k} muss passen");
-            assert_eq!(rechnen(k + 2048, frei, &alt()).modus, "cache", "{k} + 2048 darf nicht mehr passen");
+            assert_eq!(rechnen(k, frei, &alt()).modus, Modus::Gpu, "{k} muss passen");
+            assert_eq!(rechnen(k + 2048, frei, &alt()).modus, Modus::Cache, "{k} + 2048 darf nicht mehr passen");
         }
         let p = rechnen(65_536, 18_000.0, &alt());
-        assert_eq!((p.modus.as_str(), p.kontext_gpu), ("cache", 0));
+        assert_eq!((p.modus, p.kontext_gpu), (Modus::Cache, 0));
         assert!(p.fehlt_gpu > 2_500.0);
+    }
+
+    #[test]
+    fn gesamtmessung_wird_zur_reserve() {
+        let m = |gpu_gesamt_mib| Messung { gpu_modell_mib: 19_500.0, gpu_gesamt_mib, ..alt() };
+        let teil = |p: &Plan, t| p.gpu.iter().find(|x| x.0 == t).unwrap().1;
+        for gesamt in [21_500.0, 20_700.0] {
+            let p = rechnen(65_536, 24_000.0, &m(gesamt));
+            assert!((p.gpu_bedarf() - gesamt).abs() < 0.01, "die Summe ist die gemessene");
+            assert_eq!(p.rechen_quelle, "aus Gesamtmessung");
+        }
+        // weniger gemessen, als das Protokoll nennt: doppelt gelistete Puffer fallen weg, nicht die Gewichte
+        let p = rechnen(65_536, 24_000.0, &m(20_700.0));
+        assert_eq!(teil(&p, Teil::Reserve), 0.0);
+        assert!(teil(&p, Teil::Rechen) < 675.0 && teil(&p, Teil::Dicht) == 2_300.0);
     }
 
     #[test]

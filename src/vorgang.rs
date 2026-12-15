@@ -1,6 +1,7 @@
 //! Eine laengere Arbeit im Hintergrund (Installation, Update, Dienst starten): Text, Fortschritt, Ergebnis.
 //! Fenster und Arbeit teilen sich den Stand; gleichzeitig laeuft je `Vorgang` hoechstens eine Arbeit.
 
+use crate::threads;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug, Clone, Default)]
@@ -10,15 +11,18 @@ pub struct Stand {
     /// fertige und gesamte Bytes
     pub fortschritt: Option<(u64, u64)>,
     /// Ergebnis der letzten Arbeit
-    pub ergebnis: Option<Result<String, String>>,
+    pub ergebnis: Option<Ergebnis>,
 }
+
+/// Was eine Arbeit zum Schluss meldet: eine Nachricht fuer den Menschen (darf leer sein) oder warum es nicht ging
+pub type Ergebnis = Result<String, String>;
 
 #[derive(Clone, Default)]
 pub struct Vorgang(Arc<Mutex<Stand>>);
 
 impl Vorgang {
     fn sperren(&self) -> MutexGuard<'_, Stand> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        threads::sperren(&self.0)
     }
 
     pub fn stand(&self) -> Stand {
@@ -40,12 +44,12 @@ impl Vorgang {
         self.sperren().fortschritt = Some((fertig, gesamt));
     }
 
-    pub fn melden(&self, ergebnis: Result<String, String>) {
+    pub fn melden(&self, ergebnis: Ergebnis) {
         self.sperren().ergebnis = Some(ergebnis);
     }
 
     /// Fuehrt die Arbeit hier aus; None, wenn schon eine laeuft
-    pub fn ausfuehren(&self, text: &str, arbeit: impl FnOnce(&Vorgang) -> Result<String, String>) -> Option<Result<String, String>> {
+    pub fn ausfuehren(&self, text: &str, arbeit: impl FnOnce(&Vorgang) -> Ergebnis) -> Option<Ergebnis> {
         {
             let mut s = self.sperren();
             if s.arbeit.is_some() {
@@ -61,7 +65,7 @@ impl Vorgang {
     }
 
     /// Wie `ausfuehren`, aber in einem eigenen Thread
-    pub fn starten(&self, text: &str, arbeit: impl FnOnce(&Vorgang) -> Result<String, String> + Send + 'static) {
+    pub fn starten(&self, text: &str, arbeit: impl FnOnce(&Vorgang) -> Ergebnis + Send + 'static) {
         let (v, text) = (self.clone(), text.to_string());
         std::thread::spawn(move || v.ausfuehren(&text, arbeit));
     }
