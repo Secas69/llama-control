@@ -346,6 +346,64 @@ fn venv_programm(name: &str) -> PathBuf {
     ordner().join("venv").join("Scripts").join(name)
 }
 
+/// Ruft LiteLLM ueber das Python des venv auf. litellm.exe geht nicht: darin steht der Pfad von der
+/// Installation fest, nach dem Verschieben des Ordners startet sie nicht mehr.
+const STARTER: &str = "import sys; from importlib.metadata import entry_points; sys.argv[0] = 'litellm'; \
+     sys.exit(next(iter(entry_points(group='console_scripts', name='litellm'))).load()())";
+
+/// Python des venv. Hat Llama Control es installiert, liegt das eigentliche Python mit im LiteLLM-Ordner, und
+/// Scripts\python.exe kennt nur dessen alten Pfad. Deshalb wird es direkt aufgerufen; welches venv gilt,
+/// sagt ihm `__PYVENV_LAUNCHER__`, wie es auch der Starter macht.
+fn venv_python(ordner: &Path) -> Command {
+    let starter = ordner.join("venv").join("Scripts").join("python.exe");
+    let cfg = ordner.join("venv").join("pyvenv.cfg");
+    let text = std::fs::read_to_string(&cfg).unwrap_or_default();
+    let home = text.lines().find_map(|z| z.strip_prefix("home = ")).unwrap_or("").trim();
+    if home.is_empty() {
+        return system::befehl(starter);
+    }
+    if Path::new(home).join("python.exe").is_file() {
+        let mitgeliefert = Path::new(home).starts_with(ordner.join("python"));
+        return if mitgeliefert { mit_launcher(Path::new(home), &starter) } else { system::befehl(starter) };
+    }
+    let eigene = std::fs::read_dir(ordner.join("python")).into_iter().flatten().flatten().map(|e| e.path());
+    let Some(neu) = eigene.filter(|p| p.join("python.exe").is_file()).max() else {
+        return system::befehl(starter);
+    };
+    // die Standardbibliothek sucht Python ueber diese Zeile
+    let _ = konfig::text_speichern(&cfg, &text.replace(home, &neu.to_string_lossy()));
+    mit_launcher(&neu, &starter)
+}
+
+fn mit_launcher(python: &Path, starter: &Path) -> Command {
+    let mut b = system::befehl(python.join("python.exe"));
+    b.env("__PYVENV_LAUNCHER__", starter);
+    b
+}
+
+/// Wartet, bis LiteLLM antwortet, und meldet es, wenn es sich stattdessen beendet
+fn start_ueberwachen(z: &Geteilt, gestartet: u32, port: u16, anzahl: usize) {
+    let z = z.clone();
+    std::thread::spawn(move || {
+        for _ in 0..240 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(ende) = PROZESS.ende() {
+                let code = ende.code().unwrap_or(-1);
+                let text = format!("LiteLLM hat sich beim Start beendet (Code {code}). Grund siehe Reiter LiteLLM, „Protokoll“.");
+                return z.lock().unwrap().log(text, Art::Fehler);
+            }
+            // gestoppt oder neu gestartet
+            if pid() != Some(gestartet) {
+                return;
+            }
+            if system::port_pid(port).is_some() {
+                return z.lock().unwrap().log(format!("LiteLLM läuft auf Port {port} ({anzahl} Modelle)"), Art::Info);
+            }
+        }
+        z.lock().unwrap().log(format!("LiteLLM antwortet nach zwei Minuten noch nicht auf Port {port}."), Art::Warn);
+    });
+}
+
 fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
     let _sperre = AKTUALISIEREN.lock().unwrap_or_else(|e| e.into_inner());
     let log = |text: String, art: Art| z.lock().unwrap().log(text, art);
@@ -353,9 +411,8 @@ fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
     if !e.litellm && !erzwingen {
         return;
     }
-    let exe = venv_programm("litellm.exe");
-    if !exe.exists() {
-        return log(format!("LiteLLM fehlt: {}", exe.display()), Art::Warn);
+    if !eingerichtet() {
+        return log(format!("LiteLLM fehlt in {}", ordner().display()), Art::Warn);
     }
     let (konf, hinweise) = konfiguration(e.weiche_port);
     for h in hinweise {
@@ -374,8 +431,9 @@ fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
     if let Some(wer) = port_belegt(e.litellm_port) {
         return log(format!("LiteLLM startet nicht: Port {} ist von {wer} belegt.", e.litellm_port), Art::Fehler);
     }
-    let mut befehl = Command::new(&exe);
+    let mut befehl = venv_python(&ordner());
     befehl
+        .args(["-s", "-P", "-c", STARTER])
         .arg("--config")
         .arg(&pfad)
         .args(["--host", "127.0.0.1", "--port", &e.litellm_port.to_string()])
@@ -385,10 +443,7 @@ fn aktualisieren_mit(z: &Geteilt, erzwingen: bool) {
         .env("GENERIC_LOGGER_HEADERS", format!("{}={}", weiche::MELDE_KOPF, *weiche::MELDE_SCHLUESSEL))
         .envs(umgebung());
     match PROZESS.starten(&mut befehl, &log_pfad(), "LiteLLM-Start") {
-        Ok(_) => {
-            let anzahl = konf["model_list"].as_array().map_or(0, Vec::len);
-            log(format!("LiteLLM gestartet auf Port {} ({anzahl} Modelle)", e.litellm_port), Art::Info);
-        }
+        Ok(pid) => start_ueberwachen(z, pid, e.litellm_port, konf["model_list"].as_array().map_or(0, Vec::len)),
         Err(f) => log(format!("LiteLLM startet nicht: {f}"), Art::Fehler),
     }
 }
@@ -478,7 +533,7 @@ fn letzte_zeilen(ausgabe: &[u8]) -> String {
 
 /// Python des venv, abgeschottet von Benutzerpaketen und Umgebungsvariablen
 fn python(argumente: &[&str]) -> std::io::Result<std::process::Output> {
-    system::befehl(venv_programm("python.exe")).arg("-I").args(argumente).output()
+    venv_python(&ordner()).arg("-I").args(argumente).output()
 }
 
 pub fn version_installiert() -> Option<String> {

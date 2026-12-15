@@ -21,13 +21,20 @@ struct Ordner {
 
 impl Ordner {
     fn aus(e: &Einstellungen) -> Ordner {
-        let oder = |eigener: &str, name: &str| if eigener.is_empty() { daten_pfad(name) } else { PathBuf::from(eigener) };
+        let modelle = if e.modell_ordner.is_empty() { daten_pfad("modelle") } else { PathBuf::from(&e.modell_ordner) };
         Ordner {
-            llama: oder(&e.llama_ordner, "llama.cpp"),
-            modelle: oder(&e.modell_ordner, "modelle"),
-            litellm: oder(&e.litellm_ordner, "litellm"),
+            llama: ordner_finden(&e.llama_ordner, daten_pfad("llama.cpp")),
+            modelle,
+            litellm: ordner_finden(&e.litellm_ordner, daten_pfad("litellm")),
         }
     }
+}
+
+/// Eigener Ordner oder der uebliche neben der exe. Gibt es den eigenen nicht mehr, den ueblichen aber
+/// schon, wurde alles zusammen verschoben.
+fn ordner_finden(eigener: &str, ueblich: PathBuf) -> PathBuf {
+    let eigener = Path::new(eigener);
+    if eigener.as_os_str().is_empty() || (!eigener.exists() && ueblich.exists()) { ueblich } else { eigener.to_path_buf() }
 }
 
 /// im Fenster aenderbar, deshalb nicht fest
@@ -581,6 +588,18 @@ pub fn modell_aus_datei(pfad: &Path, vorhandene: &[Modell]) -> Modell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verschobene_ordner_werden_gefunden() {
+        let da = std::env::temp_dir();
+        let weg = da.join("gibt_es_nicht_llama_control");
+        let finden = |eigener: &Path, ueblich: &Path| ordner_finden(&eigener.to_string_lossy(), ueblich.to_path_buf());
+        assert_eq!(finden(Path::new(""), &weg), weg);
+        assert_eq!(finden(&weg, &da), da);
+        assert_eq!(finden(&da, &weg), da);
+        // beide fehlen: bei der Wahl bleiben, sie ist das Ziel der Installation
+        assert_eq!(finden(&weg, &weg.join("x")), weg);
+    }
 
     #[test]
     fn json_schreiben_lesen_und_defekte_aufheben() {

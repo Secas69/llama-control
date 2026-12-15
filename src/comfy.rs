@@ -95,7 +95,13 @@ pub fn bilder_laden() -> BildEinstellungen {
     if !pfad.exists() {
         let _ = bilder_speichern(&BildEinstellungen::default());
     }
-    konfig::json_laden(&pfad).unwrap_or_default()
+    let mut b: BildEinstellungen = konfig::json_laden(&pfad).unwrap_or_default();
+    // mit Llama Control zusammen verschoben
+    let ueblich = konfig::daten_pfad("ComfyUI_windows_portable");
+    if !b.comfy_ordner.is_empty() && !Path::new(&b.comfy_ordner).exists() && ist_portable(&ueblich) {
+        b.comfy_ordner = ueblich.to_string_lossy().into_owned();
+    }
+    b
 }
 
 pub fn bilder_speichern(b: &BildEinstellungen) -> Result<(), String> {
