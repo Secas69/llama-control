@@ -272,7 +272,10 @@ impl Kern {
         if profil.modus != "cpu" {
             weiche::comfy_raeumen(&self.z);
         }
-        let plan = plan::planen(&modell, &analyse, &profil, plan::messungen_laden().get(modell_id), &Speicher::jetzt());
+        let speicher = Speicher::jetzt();
+        // erst jetzt ist weg, was ComfyUI belegt hat; sonst fehlt es spaeter in der Messung des Modells
+        self.gpu_basis = speicher.gpu_belegt;
+        let plan = plan::planen(&modell, &analyse, &profil, plan::messungen_laden().get(modell_id), &speicher);
         let argumente = startbefehl::bauen(&modell, &analyse, &profil, &plan, &konfig::einstellungen_laden());
         let text = startbefehl::als_text(&server, &argumente);
         self.log(format!("Starte {} ({}, Profil {})", modell.anzeige(), plan.modus, profil.name), Art::Ok);
