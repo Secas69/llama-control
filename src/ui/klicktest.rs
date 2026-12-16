@@ -36,6 +36,7 @@ fn im_eigenen_prozess() {
     let mut p = Probe::neu(&ordner);
     erster_start(&mut p, &ordner);
     profile(&mut p, &ordner);
+    verschobene_dateien(&mut p, &ordner);
     starten_und_wechseln(&mut p);
     einstellungen(&mut p);
     litellm_formulare(&mut p, &ordner);
@@ -129,6 +130,37 @@ fn profile(p: &mut Probe, ordner: &Path) {
     p.klick("Neues Profil mit den aktuellen Werten");
     p.taste(Key::Escape);
     assert!(!p.sichtbar("Anlegen"));
+}
+
+/// Verschobene Dateien zieht die Liste nach, geloeschte lassen sich herausnehmen
+fn verschobene_dateien(p: &mut Probe, ordner: &Path) {
+    let modelle = ordner.join("modelle");
+    let neu_pruefen = |p: &mut Probe| {
+        p.app.fehlend_zeit = None;
+        p.ruhe();
+    };
+    let vorher = konfig::modelle_laden();
+    std::fs::create_dir(modelle.join("neuer Ordner")).unwrap();
+    std::fs::rename(modelle.join("beta.gguf"), modelle.join("neuer Ordner").join("beta.gguf")).unwrap();
+    neu_pruefen(p);
+    let datei = |id: &str| konfig::modell_finden(id).unwrap().datei;
+    assert!(datei("beta").ends_with(r"neuer Ordner\beta.gguf") && !p.mit_text("Datei fehlt"), "{}", datei("beta"));
+
+    let gamma = std::fs::read(modelle.join("gamma.gguf")).unwrap();
+    std::fs::remove_file(modelle.join("gamma.gguf")).unwrap();
+    neu_pruefen(p);
+    assert!(p.mit_text("Datei fehlt"));
+    p.klick("gamma");
+    assert!(p.mit_text("Die Datei ist nicht mehr da"));
+    p.klick("Aus der Liste nehmen");
+    assert!(konfig::modell_finden("gamma").is_err() && !p.mit_text("Datei fehlt"));
+
+    // zurueck zum Stand davor, die uebrigen Schritte zaehlen drei Modelle
+    std::fs::write(modelle.join("gamma.gguf"), gamma).unwrap();
+    std::fs::rename(modelle.join("neuer Ordner").join("beta.gguf"), modelle.join("beta.gguf")).unwrap();
+    konfig::modelle_speichern(&vorher).unwrap();
+    p.app.neu_einlesen();
+    p.klick("alpha");
 }
 
 fn starten_und_wechseln(p: &mut Probe) {

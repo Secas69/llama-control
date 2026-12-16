@@ -13,6 +13,7 @@ use std::path::PathBuf;
 impl App {
     /// Im Modellordner nach neuen GGUF-Dateien suchen; beim ersten Mal sind alle angehakt
     pub(super) fn modelle_suchen(&mut self) {
+        self.modelldateien_suchen();
         let neue = konfig::bibliothek_durchsuchen(&self.daten.modelle);
         let erste = self.daten.modelle.is_empty();
         self.bibliothek = Some(neue.into_iter().map(|p| (p, erste)).collect());

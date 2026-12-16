@@ -175,9 +175,111 @@ fn freie_id(basis: &str, vorhandene: &[Modell]) -> String {
     std::iter::once(basis.to_string()).chain(nummeriert).find(frei).unwrap_or_default()
 }
 
+// ---------------------------------------------------------------- Verschobene Modelle
+
+/// Wurden Modelldateien im Modellordner verschoben, zieht ihr Eintrag mit; Name, Profile und Messwerte bleiben.
+/// Gibt die Namen der umgezogenen Modelle zurueck.
+pub fn verschobene_nachziehen(modelle: &mut Vec<Modell>) -> Vec<String> {
+    if modelle.iter().all(Modell::vorhanden) {
+        return Vec::new();
+    }
+    let mut dateien = system::dateien_unter(&modell_ordner());
+    // auch „…gguf_file“, so heissen ausgelagerte Engram-Dateien
+    dateien.retain(|p| system::name_klein(p).contains(".gguf"));
+    nachziehen(modelle, &dateien)
+}
+
+fn nachziehen(modelle: &mut Vec<Modell>, dateien: &[PathBuf]) -> Vec<String> {
+    let mut umgezogen = Vec::new();
+    let fehlende: Vec<String> = modelle.iter().filter(|m| !m.vorhanden()).map(|m| m.id.clone()).collect();
+    for id in fehlende {
+        let Some(i) = modelle.iter().position(|m| m.id == id) else { continue };
+        let alt = PathBuf::from(&modelle[i].datei);
+        let Some(neu) = neuer_platz(&alt, dateien) else { continue };
+        // Zusatzdateien sind meist mit umgezogen: neben das Modell oder in einen eigenen Ordner
+        let mitziehen = |datei: &mut String| {
+            let p = PathBuf::from(&*datei);
+            if p.exists() {
+                return;
+            }
+            let daneben = p.file_name().map(|n| neu.with_file_name(n)).filter(|p| p.exists());
+            if let Some(da) = neuer_platz(&p, dateien).cloned().or(daneben) {
+                *datei = da.to_string_lossy().into_owned();
+            }
+        };
+        let m = &mut modelle[i];
+        m.mmproj.iter_mut().chain(&mut m.engram_dateien).for_each(mitziehen);
+        m.datei = neu.to_string_lossy().into_owned();
+        // Steht dieselbe Datei mehrmals in der Liste, bleibt der aeltere Eintrag: An ihm haengen Profile und Messwerte
+        let name = m.anzeige().to_string();
+        let mut gesehen = false;
+        modelle.retain(|m| !gleicher_pfad(Path::new(&m.datei), neu) || !std::mem::replace(&mut gesehen, true));
+        if modelle.iter().any(|m| m.id == id) {
+            umgezogen.push(name);
+        }
+    }
+    umgezogen
+}
+
+/// Gleichnamige Datei, deren Ordner am besten passen; None, wenn es keine oder mehrere gleich gute gibt
+fn neuer_platz<'a>(alt: &Path, dateien: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    // „model.gguf“ oder „mmproj-F16.gguf“ heisst vieles, da muss auch der Ordner stimmen
+    let allerweltsname = ["model", "ggml-model", "mmproj"].iter().any(|n| system::name_klein(alt).starts_with(n));
+    let mindestens = if allerweltsname { 2 } else { 1 };
+    let passend = |p: &&PathBuf| gleiche_enden(alt, p) >= mindestens;
+    let beste = dateien.iter().filter(passend).map(|p| gleiche_enden(alt, p)).max()?;
+    let mut kandidaten = dateien.iter().filter(|p| gleiche_enden(alt, p) == beste);
+    kandidaten.next().filter(|_| kandidaten.next().is_none())
+}
+
+/// Wie viele Teile am Ende zweier Pfade gleich sind: 1 = nur der Dateiname, 2 = auch sein Ordner ...
+fn gleiche_enden(a: &Path, b: &Path) -> usize {
+    let teile = |p: &Path| p.components().rev().map(|t| t.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    teile(a).iter().zip(&teile(b)).take_while(|(a, b)| a == b).count()
+}
+
+fn gleicher_pfad(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eintraege_folgen_verschobenen_dateien() {
+        let wurzel = std::env::temp_dir().join(format!("llama_control_umzug_{}", std::process::id()));
+        let datei = |p: &str| {
+            let p = wurzel.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+            p
+        };
+        let text = |p: &str| wurzel.join(p).to_string_lossy().into_owned();
+        let m = |id: &str, pfad: &str| Modell { id: id.into(), datei: text(pfad), ..Default::default() };
+        // aus „alt/firma/…“ wurde „neu/…“
+        let dateien = [
+            datei("neu/q/gross.gguf"),
+            datei("neu/a/model.gguf"),
+            datei("neu/x/zwei.gguf"),
+            datei("neu/y/zwei.gguf"),
+            datei("neu/p/mmproj.gguf"),
+        ];
+        let mut liste = vec![
+            Modell { mmproj: Some(text("alt/firma/p/mmproj.gguf")), name: "Mein Name".into(), ..m("gross", "alt/firma/q/gross.gguf") },
+            m("weg", "alt/b/model.gguf"),
+            m("mehrdeutig", "alt/z/zwei.gguf"),
+            m("gross-2", "neu/q/gross.gguf"),
+            m("gross-3", "zwischendurch/q/gross.gguf"),
+        ];
+        assert_eq!(nachziehen(&mut liste, &dateien), ["Mein Name"]);
+        let ids: Vec<&str> = liste.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gross", "weg", "mehrdeutig"], "die doppelten Eintraege sind weg, der aelteste bleibt");
+        assert_eq!(PathBuf::from(&liste[0].datei), dateien[0]);
+        assert_eq!(PathBuf::from(liste[0].mmproj.as_ref().unwrap()), wurzel.join("neu").join("p").join("mmproj.gguf"));
+        assert!(!liste[1].vorhanden() && !liste[2].vorhanden(), "unklare Faelle bleiben, wie sie sind");
+        std::fs::remove_dir_all(wurzel).unwrap();
+    }
 
     #[test]
     fn ids_sind_eindeutig() {

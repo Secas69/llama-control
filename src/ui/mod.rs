@@ -29,7 +29,7 @@ use self::elemente::*;
 use self::llamacpp::LlamaCpp;
 use self::ordner::OrdnerWahl;
 use crate::fenster::{self, Fenster, Wunsch};
-use crate::kern::{Befehl, Geteilt, Steuerung, Zustand};
+use crate::kern::{Art, Befehl, Geteilt, Steuerung, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
 use crate::plan::{self, Messung, Plan};
 use crate::vorgang::Vorgang;
@@ -69,6 +69,9 @@ struct App {
     // Modelle und Profile
     daten: ModellDatei,
     gewaehlt: usize,
+    /// ids der Modelle, deren Datei fehlt, und wann zuletzt nachgesehen wurde
+    fehlend: Vec<String>,
+    fehlend_zeit: Option<Instant>,
     analysen: Analysen,
     messungen: BTreeMap<String, Messung>,
     messungen_zeit: Instant,
@@ -126,6 +129,11 @@ pub fn oeffnen(z: Geteilt, kern: Steuerung, fenster: Fenster, wuensche: Receiver
     eframe::run_native(konfig::NAME, optionen, Box::new(|cc| Ok(Box::new(erzeugen(cc)))))
 }
 
+/// ids der Modelle, deren Datei nicht mehr da ist
+fn fehlende(modelle: &[Modell]) -> Vec<String> {
+    modelle.iter().filter(|m| !m.vorhanden()).map(|m| m.id.clone()).collect()
+}
+
 impl App {
     fn neu(ctx: &egui::Context, z: Geteilt, kern: Steuerung, wuensche: Receiver<Wunsch>, versteckt: bool) -> App {
         let einst = konfig::einstellungen_laden();
@@ -146,6 +154,8 @@ impl App {
             ansicht: Ansicht::Modelle,
             daten,
             gewaehlt,
+            fehlend: Vec::new(),
+            fehlend_zeit: None,
             analysen: Analysen::neu(),
             messungen: plan::messungen_laden(),
             messungen_zeit: Instant::now(),
@@ -180,6 +190,7 @@ impl App {
     fn neu_einlesen(&mut self) {
         let id = self.modell().map(|m| m.id.clone());
         self.daten = konfig::modelle_laden();
+        self.verschobene_nachziehen();
         self.analysen.alle_vergessen();
         self.messungen_lesen();
         let i = id.and_then(|id| self.daten.modelle.iter().position(|m| m.id == id)).unwrap_or(0);
@@ -192,6 +203,64 @@ impl App {
         analyse::faehigkeiten_vergessen();
         litellm::aktualisieren_im_hintergrund(&self.z);
         self.melden("Modelle, Analysen und Messwerte neu eingelesen; LiteLLM-Liste wird erneuert");
+    }
+
+    /// Alle paar Sekunden: Sind die Modelldateien noch da? Verschobene bekommen ihren neuen Platz.
+    fn dateien_pruefen(&mut self) {
+        if self.fehlend_zeit.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.fehlend_zeit = Some(Instant::now());
+        let fehlend = fehlende(&self.daten.modelle);
+        if fehlend == self.fehlend {
+            return;
+        }
+        let neu_weg = fehlend.iter().any(|id| !self.fehlend.contains(id));
+        self.fehlend = fehlend;
+        if neu_weg {
+            self.modelldateien_suchen();
+        }
+    }
+
+    /// Sucht die fehlenden Dateien im Modellordner; wenn sich etwas findet, gilt die Liste sofort neu
+    fn modelldateien_suchen(&mut self) {
+        let id = self.modell().map(|m| m.id.clone());
+        if !self.verschobene_nachziehen() {
+            return;
+        }
+        self.analysen.alle_vergessen();
+        self.gewaehlt = id.and_then(|id| self.daten.modelle.iter().position(|m| m.id == id)).unwrap_or(0);
+        // das gewaehlte war ein doppelter Eintrag, der jetzt weg ist
+        if self.modell().map(|m| &m.id) != self.einst.modell.as_ref() {
+            self.modell_waehlen(self.gewaehlt);
+        }
+        analyse::faehigkeiten_vergessen();
+        litellm::aktualisieren_im_hintergrund(&self.z);
+    }
+
+    fn verschobene_nachziehen(&mut self) -> bool {
+        let umgezogen = konfig::verschobene_nachziehen(&mut self.daten.modelle);
+        self.fehlend = fehlende(&self.daten.modelle);
+        if umgezogen.is_empty() {
+            return false;
+        }
+        if let Err(e) = konfig::modelle_speichern(&self.daten) {
+            self.melden(format!("modelle.json nicht geschrieben: {e}"));
+        }
+        self.z.log(format!("Dateien verschoben, Einträge angepasst: {}", umgezogen.join(", ")), Art::Ok);
+        true
+    }
+
+    /// Nimmt Modelle aus der Liste; ihre Dateien, falls es sie noch gibt, bleiben
+    fn modelle_entfernen(&mut self, ids: &[String]) {
+        self.daten.modelle.retain(|m| !ids.contains(&m.id));
+        if let Err(e) = konfig::modelle_speichern(&self.daten) {
+            return self.melden(format!("modelle.json nicht geschrieben: {e}"));
+        }
+        self.fehlend = fehlende(&self.daten.modelle);
+        self.z.log(format!("{} Modelle aus der Liste genommen", ids.len()), Art::Info);
+        self.modell_waehlen(0);
+        litellm::aktualisieren_im_hintergrund(&self.z);
     }
 
     fn messungen_lesen(&mut self) {
@@ -297,6 +366,7 @@ impl App {
             self.erfuellen(wunsch, ctx);
         }
         self.startmodell_aufnehmen();
+        self.dateien_pruefen();
         // Schliessen heisst: in den Infobereich
         if ctx.input(|i| i.viewport().close_requested()) && !self.beenden {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

@@ -18,6 +18,9 @@ impl App {
             self.einrichtung_offen = true;
             return;
         };
+        if self.fehlend.contains(&modell.id) {
+            return self.datei_fehlt(ui, &modell);
+        }
         self.modell_kopf(ui, &modell, z);
         self.profil_zeile(ui, &modell);
         ui.add_space(8.0);
@@ -41,6 +44,26 @@ impl App {
                 }
             });
             ui.add_space(12.0);
+        });
+    }
+
+    /// Statt der Einstellungen: was mit einem Modell ohne Datei geschehen soll
+    fn datei_fehlt(&mut self, ui: &mut egui::Ui, modell: &Modell) {
+        ui.heading(modell.anzeige());
+        meldung(ui, Ton::Warnung, "Die Datei ist nicht mehr da:");
+        ui.label(fest(&modell.datei));
+        let text = "Verschoben? Unter „Modelle suchen“ findet Llama Control sie wieder, wenn sie im Modellordner liegt. \
+                    Gelöscht? Dann nimm das Modell aus der Liste.";
+        hinweis(ui, text);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if hauptknopf(ui, true, symbol::PAPIERKORB, "Aus der Liste nehmen").clicked() {
+                self.modelle_entfernen(std::slice::from_ref(&modell.id));
+            }
+            let anzahl = self.fehlend.len();
+            if anzahl > 1 && knopf(ui, true, None, &format!("Alle {anzahl} fehlenden herausnehmen")).clicked() {
+                self.modelle_entfernen(&self.fehlend.clone());
+            }
         });
     }
 

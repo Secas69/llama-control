@@ -25,7 +25,8 @@ impl App {
                 } else {
                     Ton::Gut
                 });
-                if eintrag(ui, m, self.analysen.gelungene(m), i == self.gewaehlt, ton).clicked() {
+                let zustand = if self.fehlend.contains(&m.id) { Eintrag::Fehlt } else { Eintrag::Da(self.analysen.gelungene(m), ton) };
+                if eintrag(ui, m, zustand, i == self.gewaehlt).clicked() {
                     wahl = Some(i);
                 }
             }
@@ -91,8 +92,21 @@ fn merkmale(a: &Analyse) -> Vec<(String, String)> {
     aus
 }
 
+/// Was ein Listeneintrag ausser dem Namen zeigt
+#[derive(Clone, Copy)]
+enum Eintrag<'a> {
+    /// gelesene Merkmale und der Punkt, wenn es laeuft
+    Da(Option<&'a Analyse>, Option<Ton>),
+    /// die Datei ist nicht mehr da
+    Fehlt,
+}
+
 /// Ein Modell in der Liste: Name und Merkmale, ganz anklickbar
-fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: bool, laeuft: Option<Ton>) -> egui::Response {
+fn eintrag(ui: &mut egui::Ui, m: &Modell, zustand: Eintrag, gewaehlt: bool) -> egui::Response {
+    let (analyse, laeuft) = match zustand {
+        Eintrag::Da(analyse, laeuft) => (analyse, laeuft),
+        Eintrag::Fehlt => (None, None),
+    };
     let f = farben(ui);
     let id = ui.make_persistent_id(("modell", &m.id));
     let beruehrt = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
@@ -110,6 +124,9 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, analyse: Option<&Analyse>, gewaehlt: b
             let name = if gewaehlt { fett(m.anzeige()) } else { RichText::new(m.anzeige()) };
             ui.add(egui::Label::new(name).wrap());
         });
+        if matches!(zustand, Eintrag::Fehlt) {
+            meldung(ui, Ton::Warnung, "Datei fehlt");
+        }
         if let Some(a) = analyse {
             marken(ui, |ui| {
                 for (name, text) in merkmale(a) {
