@@ -6,7 +6,7 @@ use super::ordner::{OrdnerWahl, Zweck};
 use crate::kern::{Art, Befehl, Geteilt, Steuerung};
 use crate::llamacpp::{self, Aenderung, Fassung};
 use crate::vorgang::{Ergebnis, Vorgang};
-use crate::{konfig, threads};
+use crate::{hilfsmodelle, konfig, threads};
 use eframe::egui;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -130,6 +130,8 @@ impl LlamaCpp {
             self.kern.ausfuehren(Befehl::Stopp, FRIST)?;
             std::thread::sleep(Duration::from_secs(1));
         }
+        // sie benutzen dieselbe exe; die naechste Anfrage startet sie wieder
+        hilfsmodelle::alle_beenden();
         let installiert = llamacpp::installieren(&pakete);
         self.lokal_lesen();
         // auch nach einem Fehler: dann laeuft wieder die alte Fassung

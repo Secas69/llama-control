@@ -13,6 +13,7 @@ mod einrichtung;
 mod einstellungen;
 mod elemente;
 mod hilfe;
+mod hilfsmodell;
 #[cfg(test)]
 mod klicktest;
 mod liste;
@@ -33,7 +34,7 @@ use crate::kern::{Art, Befehl, Geteilt, Steuerung, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
 use crate::plan::{self, Messung, Plan};
 use crate::vorgang::Vorgang;
-use crate::{analyse, comfy, litellm, tray};
+use crate::{analyse, comfy, hilfsmodelle, litellm, tray};
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -69,6 +70,8 @@ struct App {
     // Modelle und Profile
     daten: ModellDatei,
     gewaehlt: usize,
+    /// statt des Modells zeigt das Fenster dieses Hilfsmodell (id)
+    hilfsmodell: Option<String>,
     /// ids der Modelle, deren Datei fehlt, und wann zuletzt nachgesehen wurde
     fehlend: Vec<String>,
     fehlend_zeit: Option<Instant>,
@@ -129,7 +132,14 @@ pub fn oeffnen(z: Geteilt, kern: Steuerung, fenster: Fenster, wuensche: Receiver
     eframe::run_native(konfig::NAME, optionen, Box::new(|cc| Ok(Box::new(erzeugen(cc)))))
 }
 
-/// ids der Modelle, deren Datei nicht mehr da ist
+/// Im Hintergrund neu suchen, wenn eines fehlt oder noch nie gesucht wurde
+fn hilfsmodelle_pruefen() {
+    if hilfsmodelle::bekannte().is_none_or(|alle| alle.iter().any(|m| !m.datei.exists())) {
+        std::thread::spawn(hilfsmodelle::neu_suchen);
+    }
+}
+
+/// ids der Modelle, deren Datei nicht da ist
 fn fehlende(modelle: &[Modell]) -> Vec<String> {
     modelle.iter().filter(|m| !m.vorhanden()).map(|m| m.id.clone()).collect()
 }
@@ -154,6 +164,7 @@ impl App {
             ansicht: Ansicht::Modelle,
             daten,
             gewaehlt,
+            hilfsmodell: None,
             fehlend: Vec::new(),
             fehlend_zeit: None,
             analysen: Analysen::neu(),
@@ -190,6 +201,7 @@ impl App {
     fn neu_einlesen(&mut self) {
         let id = self.modell().map(|m| m.id.clone());
         self.daten = konfig::modelle_laden();
+        std::thread::spawn(hilfsmodelle::neu_suchen);
         self.verschobene_nachziehen();
         self.analysen.alle_vergessen();
         self.messungen_lesen();
@@ -211,6 +223,7 @@ impl App {
             return;
         }
         self.fehlend_zeit = Some(Instant::now());
+        hilfsmodelle_pruefen();
         let fehlend = fehlende(&self.daten.modelle);
         if fehlend == self.fehlend {
             return;
@@ -271,6 +284,7 @@ impl App {
     /// Modell zeigen, mit seinem zuletzt benutzten Profil
     fn modell_waehlen(&mut self, i: usize) {
         self.gewaehlt = i;
+        self.hilfsmodell = None;
         let Some(m) = self.daten.modelle.get(i).cloned() else { return };
         self.einstellen(|e| e.modell = Some(m.id.clone()));
         self.profile = konfig::profile_liste(&m);
@@ -341,6 +355,7 @@ impl App {
                 self.beenden = true;
                 litellm::stoppen();
                 comfy::beenden();
+                hilfsmodelle::alle_beenden();
                 self.kern.senden(Befehl::Ende);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

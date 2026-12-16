@@ -254,10 +254,19 @@ pub mod tests {
 
     /// Eine winzige GGUF-Datei eines Sprachmodells mit Experten und Engram-Tabelle
     pub fn beispiel() -> Vec<u8> {
+        datei(false)
+    }
+
+    /// Dieselbe Datei als Embedding-Modell
+    pub fn embedding() -> Vec<u8> {
+        datei(true)
+    }
+
+    fn datei(embedding: bool) -> Vec<u8> {
         let text = |t: &str| [&(t.len() as u64).to_le_bytes()[..], t.as_bytes()].concat();
         let wert = |name: &str, typ: u32, bytes: &[u8]| [&text(name), &typ.to_le_bytes()[..], bytes].concat();
         let liste = |typ: u32, n: u64, bytes: &[u8]| [&typ.to_le_bytes()[..], &n.to_le_bytes(), bytes].concat();
-        let werte = [
+        let mut werte = vec![
             wert("general.architecture", 8, &text("abc")),
             wert("tokenizer.ggml.model", 8, &text("gpt2")),
             wert("abc.context_length", 4, &262_144u32.to_le_bytes()),
@@ -265,6 +274,9 @@ pub mod tests {
             wert("abc.muster", 9, &liste(7, 2, &[1, 0])),
             wert("abc.lang", 9, &liste(0, 5000, &[7; 5000])),
         ];
+        if embedding {
+            werte.push(wert("abc.pooling_type", 4, &2u32.to_le_bytes()));
+        }
         // der zweite Tensor liegt vor dem ersten: (Name, Anzahl und Laenge der Abmessungen, Typ, Beginn)
         let tensor = |name: &str, beginn: u64| {
             [&text(name), &1u32.to_le_bytes()[..], &9u64.to_le_bytes(), &8u32.to_le_bytes(), &beginn.to_le_bytes()].concat()

@@ -6,7 +6,7 @@ use super::ordner::Zweck;
 use crate::kern::Art;
 use crate::konfig::Modell;
 use crate::threads::sperren;
-use crate::{konfig, litellm, speicher, startmodelle};
+use crate::{hilfsmodelle, konfig, litellm, speicher, startmodelle};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
 
@@ -14,6 +14,7 @@ impl App {
     /// Im Modellordner nach neuen GGUF-Dateien suchen; beim ersten Mal sind alle angehakt
     pub(super) fn modelle_suchen(&mut self) {
         self.modelldateien_suchen();
+        std::thread::spawn(hilfsmodelle::neu_suchen);
         let neue = konfig::bibliothek_durchsuchen(&self.daten.modelle);
         let erste = self.daten.modelle.is_empty();
         self.bibliothek = Some(neue.into_iter().map(|p| (p, erste)).collect());
@@ -75,9 +76,9 @@ impl App {
         ui.add_space(4.0);
         let ordner = konfig::modell_ordner();
         if dateien.is_empty() {
+            hinweis(ui, format!("Keine neuen Sprachmodelle unter {}.", ordner.display()));
+            hilfsmodelle_hinweis(ui);
             ui.horizontal(|ui| {
-                punkt(ui, Ton::Warnung);
-                hinweis(ui, format!("Keine neuen GGUF-Dateien unter {}.", ordner.display()));
                 if knopf(ui, self.ordner.frei(), Some(symbol::ORDNER), "Anderer Ordner").clicked() {
                     self.ordner.oeffnen(Zweck::Modelle);
                 }
@@ -89,6 +90,7 @@ impl App {
         }
         let anzahl = dateien.iter().filter(|(_, an)| *an).count();
         hinweis(ui, format!("{} neue Dateien unter {}", dateien.len(), ordner.display()));
+        hilfsmodelle_hinweis(ui);
         egui::ScrollArea::vertical().id_salt("neue_modelle").max_height(280.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             for (pfad, an) in &mut dateien {
@@ -128,5 +130,14 @@ impl App {
         }
         // LiteLLM soll die neuen Modelle auch anbieten
         litellm::aktualisieren_im_hintergrund(&self.z);
+    }
+}
+
+/// Warum Embedding und Reranker hier nicht zur Auswahl stehen
+fn hilfsmodelle_hinweis(ui: &mut egui::Ui) {
+    let alle = hilfsmodelle::bekannte().unwrap_or_default();
+    if !alle.is_empty() {
+        let namen: Vec<&str> = alle.iter().map(|m| m.id.as_str()).collect();
+        hinweis(ui, format!("Zum Suchen, nicht zum Chatten: {}. Diese stehen in der Liste unter „Hilfsmodelle“.", namen.join(", ")));
     }
 }

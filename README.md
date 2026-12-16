@@ -17,6 +17,8 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
   loaded, Llama Control switches to it. Running answers are finished first.
 - **Frees your GPU when you are done.** Unused models are unloaded after a time you choose (30 minutes by default). A switch
   turns automatic loading off, for example when other programs need the GPU.
+- **Runs search models next to the chat model.** Embedding and reranking models are found automatically, run on the CPU and start
+  with the first request to `/v1/embeddings` or `/v1/rerank`, so the GPU stays free for the language model.
 - **Combines local and cloud models.** It manages a local [LiteLLM](https://github.com/BerriAI/litellm) proxy, so tools such as
   OpenCode see local models, cloud providers and image models in one list. Everything is set up with forms, not config files.
 - **Shows what you use.** Requests and tokens per day and model. Only numbers are stored, never your conversations.

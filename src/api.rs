@@ -5,6 +5,7 @@
 //! Angaben gehen auch als JSON im Rumpf. Antworten haben `ok` und, wenn etwas schiefging, `meldung`.
 
 use crate::fenster::{Fenster, Wunsch};
+use crate::hilfsmodelle::{self, Aufgabe};
 use crate::kern::{Befehl, Geteilt, Steuerung, Zustand};
 use crate::kodierung::url_dekodieren;
 use crate::{konfig, netz, weiche};
@@ -114,12 +115,19 @@ fn status(z: &Zustand) -> Value {
         "port": z.port,
         "modell": z.modell_id,
         "modell_name": z.modell_name,
+        "hilfsmodelle": hilfsmodelle(),
         "api_port": z.api_port,
         "auto_laden": weiche::auto_laden(),
         "entladen_in_s": z.entladen_in,
         "tok_s_prompt": z.tok_prompt,
         "tok_s_ausgabe": z.tok_ausgabe,
     })
+}
+
+/// Embedding und Reranker, soweit sie laufen
+fn hilfsmodelle() -> Vec<Value> {
+    let laufende = Aufgabe::ALLE.into_iter().filter_map(hilfsmodelle::laufendes);
+    laufende.map(|(m, bereit)| json!({"id": m.id, "aufgabe": m.aufgabe.name(), "port": m.aufgabe.port(), "bereit": bereit})).collect()
 }
 
 fn modelle(z: &Zustand) -> Value {

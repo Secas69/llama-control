@@ -11,6 +11,7 @@ mod arbeitsordner;
 mod bildwerkzeug;
 mod comfy;
 mod fenster;
+mod hilfsmodelle;
 mod kern;
 mod litellm;
 mod llamacpp;

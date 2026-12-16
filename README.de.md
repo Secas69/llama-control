@@ -99,7 +99,9 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   schaltet Laden, Wechseln und Bilder ab, etwa wenn andere Programme die Grafikkarte brauchen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
   Bildmodelle stehen in `bilder.json`; „Bildmodelle suchen“ findet SDXL, FLUX 1, FLUX 2 Klein, FLUX 3 und Qwen-Image 2.1 im ComfyUI-Modellordner (am Inhalt der
   Datei erkannt, nur mit allen Zusatzdateien; LoRA und Vorspann je Eintrag möglich).
-- **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
+- **Hilfsmodelle** (`src/hilfsmodelle.rs`): Embedding und Reranker aus dem Modellordner, am GGUF-Kopf erkannt. Sie laufen
+  immer auf der CPU (Ports 1241 und 1242) neben dem Sprachmodell und starten mit der ersten Anfrage an `/v1/embeddings` oder
+  `/v1/rerank` der Weiche. Nach der Zeit aus  und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
   Abweichungen in `modelle.json` mit `"werkzeuge": false` bzw. `"denken": false`.
 - **LiteLLM** (Unterordner `litellm\` mit eigener venv, nicht im Repo): Llama Control schreibt `litellm\config.yaml`
   beim Start, bei „Neu einlesen“ und alle 6 Stunden und startet LiteLLM nur neu, wenn sich etwas geändert hat

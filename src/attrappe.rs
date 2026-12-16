@@ -27,6 +27,8 @@ pub fn lauf(argv: &[String]) {
                 let zaehler = format!("llamacpp:prompt_tokens_total {}\nllamacpp:tokens_predicted_total {}\n", token * 10, token * 4);
                 (200, zaehler + "llamacpp:requests_processing 0\n")
             }
+            "/v1/embeddings" => (200, json!({"model": alias, "data": [{"index": 0, "embedding": [1.0, 0.0]}]}).to_string()),
+            "/v1/rerank" => (200, json!({"model": alias, "results": [{"index": 0, "relevance_score": 1.0}]}).to_string()),
             "/v1/chat/completions" => {
                 token += 1;
                 let antwort = json!({"role": "assistant", "content": format!("Hier ist {alias}")});

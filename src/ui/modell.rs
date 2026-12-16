@@ -14,6 +14,9 @@ use eframe::egui::{self, RichText};
 
 impl App {
     pub(super) fn modellansicht(&mut self, ui: &mut egui::Ui, z: &Zustand) {
+        if self.hilfsmodell_ansicht(ui) {
+            return;
+        }
         let Some(modell) = self.modell().cloned() else {
             self.einrichtung_offen = true;
             return;

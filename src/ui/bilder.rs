@@ -9,7 +9,7 @@ use super::dienste::Dienst;
 use super::{Ansicht, App, hilfe, stil};
 use crate::kern::{Art, Geteilt, Steuerung, Zustand};
 use crate::speicher::Speicher;
-use crate::{konfig, litellm, nutzung};
+use crate::{hilfsmodelle, konfig, litellm, nutzung};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,12 +25,15 @@ struct Motiv {
     /// ein Modell laeuft
     laeuft: bool,
     dunkel: bool,
+    /// statt des Modells das erste Hilfsmodell
+    hilfsmodell: bool,
     /// Mausklick an dieser Stelle
     klick: Option<(f32, f32)>,
     dialog: Option<fn() -> Dialog>,
 }
 
-const MOTIV: Motiv = Motiv { name: "", ansicht: Ansicht::Modelle, nr: 0, laeuft: false, dunkel: true, klick: None, dialog: None };
+const MOTIV: Motiv =
+    Motiv { name: "", ansicht: Ansicht::Modelle, nr: 0, laeuft: false, dunkel: true, hilfsmodell: false, klick: None, dialog: None };
 const LITELLM: Motiv = Motiv { ansicht: Ansicht::Dienst(Dienst::LiteLLM), ..MOTIV };
 const COMFY: Motiv = Motiv { ansicht: Ansicht::Dienst(Dienst::ComfyUI), ..MOTIV };
 
@@ -53,6 +56,7 @@ const MOTIVE: &[Motiv] = &[
     Motiv { name: "21_profil_loeschen", dunkel: false, dialog: Some(|| Dialog::ProfilLoeschen), ..MOTIV },
     Motiv { name: "17_klick_info_profil", klick: Some((368.0, 176.0)), ..MOTIV },
     Motiv { name: "18_klick_klappkarte", klick: Some((413.0, 487.0)), ..MOTIV },
+    Motiv { name: "22_hilfsmodell", hilfsmodell: true, ..MOTIV },
     Motiv { name: "13_protokoll", nr: 4, ..LITELLM },
     Motiv { name: "11_litellm_modelle_hell", nr: 1, dunkel: false, ..LITELLM },
 ];
@@ -170,6 +174,8 @@ impl App {
         stil::anwenden(ctx, m.dunkel);
         self.z.aendern(|z| *z = beispiel(m.laeuft));
         self.ansicht = m.ansicht;
+        let erstes = || hilfsmodelle::alle().first().map(|h| h.id.clone());
+        self.hilfsmodell = m.hilfsmodell.then(erstes).flatten();
         self.dialog = m.dialog.map(|d| d());
         self.protokoll_offen = false;
         match m.ansicht {

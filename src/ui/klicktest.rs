@@ -4,7 +4,7 @@
 
 use super::{App, MIN_BREITE};
 use crate::comfy::{self, BildEinstellungen};
-use crate::gguf::tests::beispiel;
+use crate::gguf::tests::{beispiel, embedding};
 use crate::kern::{Befehl, Geteilt, Steuerung};
 use crate::konfig;
 use crate::litellm;
@@ -37,6 +37,7 @@ fn im_eigenen_prozess() {
     erster_start(&mut p, &ordner);
     profile(&mut p, &ordner);
     verschobene_dateien(&mut p, &ordner);
+    hilfsmodelle(&mut p, &ordner);
     starten_und_wechseln(&mut p);
     einstellungen(&mut p);
     litellm_formulare(&mut p, &ordner);
@@ -161,6 +162,25 @@ fn verschobene_dateien(p: &mut Probe, ordner: &Path) {
     konfig::modelle_speichern(&vorher).unwrap();
     p.app.neu_einlesen();
     p.klick("alpha");
+}
+
+/// Embedding und Reranker stehen unter den Sprachmodellen und haben eine eigene Ansicht
+fn hilfsmodelle(p: &mut Probe, ordner: &Path) {
+    let datei = ordner.join("modelle").join("sucher.gguf");
+    std::fs::write(&datei, embedding()).unwrap();
+    crate::hilfsmodelle::neu_suchen();
+    p.ruhe();
+    p.klick("sucher");
+    assert!(p.mit_text("Adresse für Programme") && p.mit_text("gestoppt") && !p.mit_text("Speicherplan"));
+    p.klick("Modelle suchen");
+    assert!(!p.mit_text("sucher.gguf"), "kein Sprachmodell");
+    p.klick("Schließen");
+    p.klick("alpha");
+    assert!(p.mit_text("Speicherplan") && !p.mit_text("Adresse für Programme"));
+    std::fs::remove_file(datei).unwrap();
+    crate::hilfsmodelle::neu_suchen();
+    p.ruhe();
+    assert!(!p.mit_text("Hilfsmodelle"));
 }
 
 fn starten_und_wechseln(p: &mut Probe) {

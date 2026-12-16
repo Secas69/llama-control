@@ -2,11 +2,13 @@
 //!   GET  /health, /v1/models
 //!   POST /v1/chat/completions, /v1/completions  → laedt das verlangte Modell bei Bedarf, reicht an llama-server weiter
 //!   POST /v1/images/generations                → Bild ueber ComfyUI (FLUX); das Sprachmodell wird dafuer entladen
+//!   POST /v1/embeddings, /v1/rerank           → Hilfsmodelle auf der CPU, neben dem Sprachmodell
 //!   POST /nutzung                              → Verbrauchsmeldungen von LiteLLM
 //! Grafikspeicher gibt es nur einmal: Wechsel zwischen Sprachmodellen und ComfyUI laufen nacheinander (GPU-Sperre)
 //! und warten, bis laufende Antworten fertig sind. Automatisches Laden laesst sich abschalten.
 
 use crate::comfy::{self, Auftrag, BildModell};
+use crate::hilfsmodelle::{self, Aufgabe};
 use crate::kern::{Art, Befehl, Geteilt, Steuerung};
 use crate::speicher::{self, Speicher};
 use crate::threads::sperren;
@@ -212,12 +214,23 @@ fn behandeln(mut anfrage: tiny_http::Request, z: &Geteilt, kern: &Steuerung) {
                 Err(absage) => Err(absage),
             }
         }
+        ("POST", "/embeddings") => return hilfsmodell(anfrage, Aufgabe::Embedding, z),
+        ("POST", "/rerank" | "/reranking") => return hilfsmodell(anfrage, Aufgabe::Reranker, z),
         ("POST", "/images/generations") => bild_erzeugen(&netz::rumpf(&mut anfrage).1, z, kern),
         ("POST", "/nutzung") => verbrauch_eintragen(&mut anfrage),
         _ => Err((404, "Unbekannter Pfad.".into())),
     };
     match antwort {
         Ok(wert) => netz::antworten(anfrage, 200, wert.to_string()),
+        Err((code, text)) => fehler(anfrage, code, &text),
+    }
+}
+
+/// Laeuft auf der CPU und braucht deshalb keine Ruecksicht auf das Sprachmodell zu nehmen
+fn hilfsmodell(mut anfrage: tiny_http::Request, aufgabe: Aufgabe, z: &Geteilt) {
+    let (rumpf, wert) = netz::rumpf(&mut anfrage);
+    match hilfsmodelle::sicherstellen(aufgabe, ohne_vorsatz(felder::text(&wert, "model")), z) {
+        Ok(port) => weiterreichen(anfrage, port, aufgabe.pfad(), &rumpf),
         Err((code, text)) => fehler(anfrage, code, &text),
     }
 }
@@ -250,7 +263,12 @@ fn modellliste() -> Value {
     let bildmodelle = bilder
         .iter()
         .map(|b| json!({"id": b.id, "object": "model", "owned_by": "llama-control", "name": b.name, "mode": "image_generation"}));
-    json!({"object": "list", "data": sprachmodelle.chain(bildmodelle).collect::<Vec<_>>()})
+    let hilfsmodelle = hilfsmodelle::alle();
+    let hilfsmodelle = hilfsmodelle.iter().map(|m| {
+        let art = if m.aufgabe == Aufgabe::Embedding { "embedding" } else { "rerank" };
+        json!({"id": m.id, "object": "model", "owned_by": "llama-control", "name": m.id, "mode": art})
+    });
+    json!({"object": "list", "data": sprachmodelle.chain(bildmodelle).chain(hilfsmodelle).collect::<Vec<_>>()})
 }
 
 /// „lokal/qwen4“ und „qwen4“ meinen dasselbe

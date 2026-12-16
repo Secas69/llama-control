@@ -21,6 +21,11 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
         "Grün: einfach starten. Gelb: geht, kann aber langsam sein. Rot: weniger Kontext einstellen, andere Programme schließen oder ein kleineres Modell nehmen.",
     ),
     (
+        "Hilfsmodelle",
+        "Kleine Modelle für Programme, die in deinen eigenen Texten suchen, etwa in einer Wissensdatenbank. Zum Chatten brauchst du sie nicht. Sie laufen auf dem Prozessor neben dem Sprachmodell und starten von selbst, sobald ein Programm danach fragt. Nach einer Pause geben sie den Arbeitsspeicher wieder frei.",
+        "Einfach lassen, wie es ist.",
+    ),
+    (
         "Laden",
         "Diese Werte gelten beim Start des Modells. Änderst du sie, während es läuft, musst du es neu starten.",
         "Für den Anfang alles so lassen.",

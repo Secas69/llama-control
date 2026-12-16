@@ -5,7 +5,7 @@ use super::elemente::*;
 use super::ordner::Zweck;
 use crate::analyse::Analyse;
 use crate::kern::Zustand;
-use crate::konfig::{self, Modell};
+use crate::konfig;
 use crate::speicher::gb;
 use eframe::egui::{self, Color32, RichText, Vec2};
 
@@ -13,6 +13,7 @@ impl App {
     pub(super) fn modellliste(&mut self, ui: &mut egui::Ui, z: &Zustand) {
         let rahmen = egui::Frame::new().inner_margin(8);
         egui::Panel::bottom("liste_fuss").show_separator_line(false).frame(rahmen).show(ui, |ui| self.listenfuss(ui));
+        self.hilfsmodell_liste(ui);
         let mut wahl = None;
         egui::ScrollArea::vertical().id_salt("liste_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -26,7 +27,8 @@ impl App {
                     Ton::Gut
                 });
                 let zustand = if self.fehlend.contains(&m.id) { Eintrag::Fehlt } else { Eintrag::Da(self.analysen.gelungene(m), ton) };
-                if eintrag(ui, m, zustand, i == self.gewaehlt).clicked() {
+                let gewaehlt = i == self.gewaehlt && self.hilfsmodell.is_none();
+                if eintrag(ui, &m.id, m.anzeige(), zustand, gewaehlt).clicked() {
                     wahl = Some(i);
                 }
             }
@@ -94,21 +96,24 @@ fn merkmale(a: &Analyse) -> Vec<(String, String)> {
 
 /// Was ein Listeneintrag ausser dem Namen zeigt
 #[derive(Clone, Copy)]
-enum Eintrag<'a> {
+pub(super) enum Eintrag<'a> {
     /// gelesene Merkmale und der Punkt, wenn es laeuft
     Da(Option<&'a Analyse>, Option<Ton>),
+    /// Aufgabe mit Erklaerung und der Punkt, wenn es laeuft
+    Hilfsmodell((&'a str, &'a str), Option<Ton>),
     /// die Datei ist nicht mehr da
     Fehlt,
 }
 
 /// Ein Modell in der Liste: Name und Merkmale, ganz anklickbar
-fn eintrag(ui: &mut egui::Ui, m: &Modell, zustand: Eintrag, gewaehlt: bool) -> egui::Response {
+pub(super) fn eintrag(ui: &mut egui::Ui, id: &str, name: &str, zustand: Eintrag, gewaehlt: bool) -> egui::Response {
     let (analyse, laeuft) = match zustand {
         Eintrag::Da(analyse, laeuft) => (analyse, laeuft),
+        Eintrag::Hilfsmodell(_, laeuft) => (None, laeuft),
         Eintrag::Fehlt => (None, None),
     };
     let f = farben(ui);
-    let id = ui.make_persistent_id(("modell", &m.id));
+    let id = ui.make_persistent_id(("modell", id));
     let beruehrt = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let flaeche = if gewaehlt || beruehrt { f.karte } else { Color32::TRANSPARENT };
     let rand = egui::Margin { left: 14, right: 8, top: 8, bottom: 10 };
@@ -121,8 +126,18 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, zustand: Eintrag, gewaehlt: bool) -> e
             if let Some(ton) = laeuft {
                 punkt(ui, ton);
             }
-            let name = if gewaehlt { fett(m.anzeige()) } else { RichText::new(m.anzeige()) };
-            ui.add(egui::Label::new(name).wrap());
+            if let Eintrag::Hilfsmodell((kurz, text), _) = zustand {
+                // eine Zeile: Name links, Aufgabe rechts
+                rechts(ui, |ui| {
+                    erklaerungen.push((marke(ui, kurz).rect, text.to_string()));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(if gewaehlt { fett(name) } else { RichText::new(name) }).truncate());
+                    });
+                });
+                return;
+            }
+            let text = if gewaehlt { fett(name) } else { RichText::new(name) };
+            ui.add(egui::Label::new(text).wrap());
         });
         if matches!(zustand, Eintrag::Fehlt) {
             meldung(ui, Ton::Warnung, "Datei fehlt");
@@ -146,6 +161,6 @@ fn eintrag(ui: &mut egui::Ui, m: &Modell, zustand: Eintrag, gewaehlt: bool) -> e
     if let Some((_, text)) = erklaerungen.into_iter().find(|(marke, _)| maus.is_some_and(|m| marke.contains(m))) {
         r = r.on_hover_text(text);
     }
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, gewaehlt, m.anzeige()));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, gewaehlt, name));
     r
 }
