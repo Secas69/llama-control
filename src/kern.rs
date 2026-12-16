@@ -10,7 +10,7 @@ use crate::konfig::{self, Modell, Profil};
 use crate::plan::{self, Messung};
 use crate::speicher::{self, Speicher, gb};
 use crate::vorgang::Ergebnis;
-use crate::{llamacpp, netz, prozess, startbefehl, system, threads, weiche, zeit};
+use crate::{felder, llamacpp, netz, prozess, startbefehl, system, threads, weiche, zeit};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -34,6 +34,8 @@ pub struct Zustand {
     pub laeuft: bool,
     /// das Modell ist geladen und antwortet
     pub bereit: bool,
+    /// nach einer Pause hat llama-server das Modell entladen; die naechste Anfrage laedt es wieder
+    pub schlaeft: bool,
     pub pid: Option<u32>,
     pub port: u16,
     pub modell_id: Option<String>,
@@ -73,6 +75,7 @@ impl Zustand {
     pub fn kurztext(&self) -> String {
         let name = self.modell_name.as_deref().unwrap_or("Modell");
         match (self.laeuft, self.bereit) {
+            (true, true) if self.schlaeft => format!("{name} schläft (Port {})", self.port),
             (true, true) => format!("{name} läuft (Port {})", self.port),
             (true, false) => format!("{name} lädt … {} %", self.fortschritt),
             _ => format!("Gestoppt – Port {} frei", self.port),
@@ -358,7 +361,7 @@ impl Kern {
         let port = self.port();
         let pid = system::port_pid(port);
         let laeuft = pid.is_some() || self.kind_laeuft();
-        let (modell_datei, bereit) = if pid.is_some() { self.server_fragen(port) } else { (None, false) };
+        let (modell_datei, bereit, schlaeft) = if pid.is_some() { self.server_fragen(port) } else { Default::default() };
         let (modell_id, modell_name) = self.modell_erkennen(modell_datei, laeuft);
         let speicher = Speicher::jetzt();
         let modell_gpu = self.gpu_anteil(laeuft, speicher.gpu_belegt);
@@ -379,11 +382,12 @@ impl Kern {
         let modell_ram = pid.map_or(0.0, speicher::ram_von_prozess);
         let pid = pid.or_else(|| self.kind.as_ref().map(Child::id));
         self.z.aendern(|z| {
-            if (z.laeuft, z.bereit, &z.modell_id, z.fortschritt) != (laeuft, bereit, &modell_id, fortschritt) {
+            if (z.laeuft, z.bereit, z.schlaeft, &z.modell_id, z.fortschritt) != (laeuft, bereit, schlaeft, &modell_id, fortschritt) {
                 z.stand += 1;
             }
             z.laeuft = laeuft;
             z.bereit = bereit;
+            z.schlaeft = schlaeft;
             z.pid = pid;
             z.port = port;
             z.modell_id = modell_id;
@@ -424,12 +428,13 @@ impl Kern {
         Some((r.status().as_u16(), r.body_mut().read_to_string().ok()?))
     }
 
-    /// Welche Modelldatei hat der Server geladen, und antwortet er schon?
-    fn server_fragen(&self, port: u16) -> (Option<String>, bool) {
+    /// Welche Modelldatei hat der Server, antwortet er schon, und schlaeft das Modell?
+    fn server_fragen(&self, port: u16) -> (Option<String>, bool, bool) {
         let eigenschaften = self.seite(port, "/props").and_then(|(_, t)| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let schlaeft = eigenschaften.as_ref().is_some_and(|e| felder::ja(e, "is_sleeping"));
         let datei = eigenschaften.and_then(|e| Some(e.get("model_path")?.as_str()?.to_string()));
         let bereit = self.seite(port, "/health").is_some_and(|(code, t)| code == 200 && t.contains("ok"));
-        (datei, bereit)
+        (datei, bereit, schlaeft)
     }
 
     /// (id, Anzeigename) des laufenden Modells: nach der Datei, die der Server nennt, sonst das zuletzt gestartete

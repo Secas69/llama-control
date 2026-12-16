@@ -22,7 +22,7 @@ pub fn lauf(argv: &[String]) {
         let (code, text) = match anfrage.url() {
             "/health" if !bereit => (503, json!({"error": {"message": "Loading model"}}).to_string()),
             "/health" => (200, json!({"status": "ok"}).to_string()),
-            "/props" => (200, json!({"model_path": modell}).to_string()),
+            "/props" => (200, json!({"model_path": modell, "is_sleeping": std::env::var_os("LLAMA_TEST_SCHLAF").is_some()}).to_string()),
             "/metrics" => {
                 let zaehler = format!("llamacpp:prompt_tokens_total {}\nllamacpp:tokens_predicted_total {}\n", token * 10, token * 4);
                 (200, zaehler + "llamacpp:requests_processing 0\n")

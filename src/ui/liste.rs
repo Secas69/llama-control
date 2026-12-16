@@ -18,7 +18,13 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             for (i, m) in self.daten.modelle.iter().enumerate() {
                 let laeuft = z.laeuft && z.modell_id.as_ref() == Some(&m.id);
-                let ton = laeuft.then_some(if z.bereit { Ton::Gut } else { Ton::Warnung });
+                let ton = laeuft.then_some(if !z.bereit {
+                    Ton::Warnung
+                } else if z.schlaeft {
+                    Ton::Aus
+                } else {
+                    Ton::Gut
+                });
                 if eintrag(ui, m, self.analysen.gelungene(m), i == self.gewaehlt, ton).clicked() {
                     wahl = Some(i);
                 }

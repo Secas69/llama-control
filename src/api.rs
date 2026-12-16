@@ -109,6 +109,7 @@ fn status(z: &Zustand) -> Value {
         "ok": true,
         "laeuft": z.laeuft,
         "bereit": z.bereit,
+        "schlaeft": z.schlaeft,
         "pid": z.pid,
         "port": z.port,
         "modell": z.modell_id,

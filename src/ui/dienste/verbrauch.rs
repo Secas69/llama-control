@@ -16,10 +16,7 @@ impl Dienste {
         if u.gesamt.anfragen == 0 {
             karte(ui, |ui| {
                 titel(ui, "Noch keine Anfragen in diesem Zeitraum");
-                hinweis(
-                    ui,
-                    "Sobald OpenCode oder ein anderes Programm über LiteLLM etwas fragt, erscheint es hier nach ein paar Sekunden.",
-                );
+                hinweis(ui, "Sobald ein Programm über LiteLLM etwas fragt, erscheint es hier nach ein paar Sekunden.");
             });
             return;
         }

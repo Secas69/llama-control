@@ -168,6 +168,11 @@ fn starten_und_wechseln(p: &mut Probe) {
     p.klick("beta");
     p.klick("Neu starten");
     assert!(matches!(p.befehl(), Some(Befehl::Wechsel { modell, .. }) if modell == "beta"));
+    assert!(p.mit_text("läuft auf Port"));
+    p.z.aendern(|z| z.schlaeft = true);
+    p.ruhe();
+    assert!(p.mit_text("schläft auf Port") && !p.mit_text("läuft auf Port"));
+    p.z.aendern(|z| z.schlaeft = false);
     p.klick("Stopp");
     assert!(matches!(p.befehl(), Some(Befehl::Stopp)));
     p.z.aendern(|z| z.laeuft = false);
@@ -326,6 +331,9 @@ impl Probe {
             std::fs::write(modelle.join(name), beispiel()).unwrap();
         }
         konfig::einstellungen_aendern(|e| e.litellm = false);
+        // nie mit einem ComfyUI reden, das auf diesem PC gerade laeuft
+        let b = BildEinstellungen { comfy_url: "http://127.0.0.1:9".into(), ..Default::default() };
+        comfy::einstellungen_speichern(&b).unwrap();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let (steuerung, befehle) = Steuerung::aufzeichnen();
@@ -377,6 +385,10 @@ impl Probe {
 
     fn sichtbar(&self, name: &str) -> bool {
         !self.finden(name).is_empty()
+    }
+
+    fn mit_text(&self, anfang: &str) -> bool {
+        self.knoten.iter().filter_map(|k| k.label().or(k.value())).any(|t| t.starts_with(anfang))
     }
 
     /// Voller Name des Elements, das so beginnt

@@ -38,6 +38,11 @@ pub fn im_explorer(ordner: &Path) {
 
 /// Dateiname des Programms, das unter dieser PID laeuft
 pub fn prozess_name(pid: u32) -> Option<String> {
+    programm_pfad(pid)?.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// Voller Pfad des Programms, das unter dieser PID laeuft
+pub fn programm_pfad(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -50,8 +55,7 @@ pub fn prozess_name(pid: u32) -> Option<String> {
         if ok == 0 {
             return None;
         }
-        let voll = String::from_utf16_lossy(&puffer[..laenge as usize]);
-        Path::new(&voll).file_name().map(|n| n.to_string_lossy().into_owned())
+        Some(PathBuf::from(String::from_utf16_lossy(&puffer[..laenge as usize])))
     }
 }
 

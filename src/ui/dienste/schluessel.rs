@@ -67,7 +67,7 @@ fn schluessel_karte(ui: &mut egui::Ui, s: &mut Schluessel, anbieter: &[Anbieter]
         });
     });
     if s.name == MASTER_KEY {
-        hinweis(ui, format!("{MASTER_KEY} · OpenCode schickt ihn als LITELLM_API_KEY mit"));
+        hinweis(ui, format!("{MASTER_KEY} · Programme wie OpenCode schicken ihn als LITELLM_API_KEY mit"));
     } else if !s.neu {
         hinweis(ui, s.name.as_str());
     }

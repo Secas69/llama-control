@@ -8,7 +8,7 @@ use crate::ui::elemente::*;
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
-/// Breite des Felds „Name in OpenCode“
+/// Breite des Felds „Name für Programme“
 const NAME_BREITE: f32 = 320.0;
 /// Breite der Modellnamen; laengere enden mit …
 const MODELL_BREITE: f32 = 270.0;
@@ -18,13 +18,13 @@ impl Dienste {
     pub(super) fn modelle(&mut self, ui: &mut egui::Ui) {
         hinweis(
             ui,
-            "Der Name gilt in OpenCode und allen anderen Programmen. Blasse Haken sind automatisch erkannt, ein Klick legt sie fest.",
+            "Der Name gilt in allen Programmen, die über LiteLLM zugreifen. Blasse Haken sind automatisch erkannt, ein Klick legt sie fest.",
         );
         ui.add_space(4.0);
         karte(ui, |ui| {
             titel(ui, "Auf diesem PC");
             let (d, geaendert) = self.entwuerfe.modelle.bearbeiten();
-            tabelle(ui, "lokal", &["", "Modell", "Name in OpenCode", "Kontext", "Werkzeuge", "Denken", "Bilder"], |ui| {
+            tabelle(ui, "lokal", &["", "Modell", "Name für Programme", "Kontext", "Werkzeuge", "Denken", "Bilder"], |ui| {
                 for m in &mut d.modelle {
                     *geaendert |= lokales_modell(ui, m);
                     ui.end_row();
@@ -57,7 +57,7 @@ impl Dienste {
                     ui.end_row();
                 }
             });
-            hinweis(ui, "OpenCode zeigt keine Bildmodelle an. Andere Programme erreichen sie über /v1/images/generations.");
+            hinweis(ui, "Programme erreichen die Bildmodelle über /v1/images/generations. Nicht jedes zeigt sie in seiner Liste an.");
         });
     }
 }
@@ -78,7 +78,7 @@ fn tabelle(ui: &mut egui::Ui, id: &str, koepfe: &[&str], zeilen: impl FnOnce(&mu
 // ---------------------------------------------------------------- Zellen; jede gibt den neuen Wert nach einer Aenderung
 
 fn angeboten(ui: &mut egui::Ui, mut an: bool) -> Option<bool> {
-    ui.checkbox(&mut an, "").on_hover_text("in OpenCode anbieten").changed().then_some(an)
+    ui.checkbox(&mut an, "").on_hover_text("anderen Programmen anbieten").changed().then_some(an)
 }
 
 /// Modellname, blass und kursiv, wenn es das Modell gerade nicht gibt
@@ -190,7 +190,7 @@ fn anbieter_modelle(ui: &mut egui::Ui, a: &mut Anbieter) -> bool {
         return false;
     }
     let mut geaendert = false;
-    let koepfe = ["", "Modell", "Name in OpenCode", "Art", "Kontext", "Werkzeuge", "Denken", "Bilder"];
+    let koepfe = ["", "Modell", "Name für Programme", "Art", "Kontext", "Werkzeuge", "Denken", "Bilder"];
     tabelle(ui, &format!("anbieter_{}", a.name), &koepfe, |ui| {
         for id in &ids {
             let eigen = a.modelle.get(id).cloned().unwrap_or_default();

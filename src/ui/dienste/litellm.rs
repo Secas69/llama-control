@@ -166,7 +166,7 @@ impl Dienste {
             karte(ui, |ui| meldung(ui, Ton::Fehler, format!("Achtung, unbekannte .pth-Dateien im venv: {}", fremd.join(", "))));
         }
         karte(ui, |ui| {
-            titel(ui, "Zugang für OpenCode und andere Programme");
+            titel(ui, "Zugang für andere Programme");
             zeile(ui, "Adresse", |ui| ui.label(fest(format!("http://127.0.0.1:{}", einst.litellm_port))));
             zeile(ui, "Schlüssel", |ui| {
                 if litellm::umgebung().contains_key(litellm::MASTER_KEY) {

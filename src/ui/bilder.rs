@@ -2,7 +2,7 @@
 //! Bildschirms und speichert sie als Rohdaten (`name_BxH.rgba`). So laesst sich die Gestaltung pruefen, ohne dass
 //! ein Fenster aufgeht. Startet weder Dienste noch Modelle; der gezeigte Betriebszustand ist ein Beispiel.
 //!
-//! Umgebungsvariablen: BILDER_OHNE_HILFE zeigt alles wie nach „Verstanden“, BILDER_SPIEL belegt 4,5 GB Grafikspeicher.
+//! Umgebungsvariablen: BILDER_OHNE_HILFE zeigt alles wie nach „Verstanden“, BILDER_FREMD belegt 4,5 GB Grafikspeicher.
 
 use super::dialoge::Dialog;
 use super::dienste::Dienst;
@@ -102,7 +102,7 @@ fn beispiel(laeuft: bool) -> Zustand {
         speicher: Speicher { gpu_gesamt: 24_576.0, gpu_belegt, gpu_frei, ram_gesamt: 32_700.0, ram_frei },
         ..Zustand::default()
     };
-    if std::env::var_os("BILDER_SPIEL").is_some() {
+    if std::env::var_os("BILDER_FREMD").is_some() {
         z.speicher.gpu_belegt += 4_500.0;
         z.speicher.gpu_frei -= 4_500.0;
         z.speicher.ram_frei = 7_800.0;
@@ -111,6 +111,7 @@ fn beispiel(laeuft: bool) -> Zustand {
         z.modell_id = Some("qwen4".into());
         z.modell_name = Some("Qwen4 35B-A3B (IQ4_XS)".into());
         (z.modell_gpu, z.modell_ram) = (22_400.0, 2_100.0);
+        z.schlaeft = std::env::var_os("BILDER_SCHLAF").is_some();
         (z.tok_prompt, z.tok_ausgabe) = (1_940.0, 108.3);
         z.entladen_in = Some(430);
     }

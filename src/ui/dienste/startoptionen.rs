@@ -86,7 +86,7 @@ fn haeufige(ui: &mut egui::Ui, a: &mut Vec<String>) -> bool {
             let text = ((gb * 10.0).round() / 10.0).to_string();
             argumente::wert_setzen(a, OPTION, (gb > 0.0).then_some(&text));
         }
-        hinweis(ui, if gb > 0.0 { "bleiben für Spiele und Windows frei" } else { "0 = ComfyUI entscheidet" });
+        hinweis(ui, if gb > 0.0 { "bleiben für Windows und andere Programme frei" } else { "0 = ComfyUI entscheidet" });
     });
     zeile(ui, "Arbeitsspeicher schonen", |ui| {
         const OPTION: &str = "--disable-pinned-memory";

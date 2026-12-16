@@ -28,7 +28,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     (
         "Kontext",
         "Wie viel Text das Modell auf einmal im Blick behält: deine Fragen, seine Antworten und angehängte Dateien. Gemessen in Token, ein Token ist etwa ein Dreiviertel eines Wortes. 32K reichen für ungefähr 50 Buchseiten. Mehr Kontext braucht mehr Speicher.",
-        "32K zum Chatten. 64K oder mehr, wenn du mit OpenCode programmierst oder lange Dokumente hast.",
+        "32K zum Chatten. 64K oder mehr, wenn du damit programmierst oder lange Dokumente hast.",
     ),
     (
         "Genauigkeit KV-Cache",
@@ -37,7 +37,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Verteilung",
-        "Wo das Modell liegt. Ganz auf der Grafikkarte ist es am schnellsten. Große MoE-Modelle können ihre „Experten“ im Arbeitsspeicher lassen und nur die gerade wichtigen auf die Grafikkarte holen. Das ist langsamer, läuft dafür aber auch mit weniger Grafikspeicher. „Nur CPU“ lässt die Grafikkarte ganz frei, etwa fürs Spielen; das lohnt sich nur bei kleinen Modellen.",
+        "Wo das Modell liegt. Ganz auf der Grafikkarte ist es am schnellsten. Große MoE-Modelle können ihre „Experten“ im Arbeitsspeicher lassen und nur die gerade wichtigen auf die Grafikkarte holen. Das ist langsamer, läuft dafür aber auch mit weniger Grafikspeicher. „Nur CPU“ lässt die Grafikkarte ganz frei für andere Programme; das lohnt sich nur bei kleinen Modellen.",
         "Automatisch.",
     ),
     (
@@ -122,7 +122,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     (
         "Bei Anfragen laden",
         "Fragt ein anderes Programm wie OpenCode nach einem Modell, das gerade nicht läuft, lädt Llama Control es von selbst. Ist der Schalter aus, antwortet nur das schon geladene Modell.",
-        "An. Beim Spielen aus, damit nichts plötzlich die Grafikkarte belegt.",
+        "An. Aus, wenn die Grafikkarte für andere Programme frei bleiben soll.",
     ),
     (
         "Websuche im Chat",
@@ -132,7 +132,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     (
         "Bilder im Chat",
         "Schreib im Chat einfach „mal mir …“. Das Textmodell gibt den Auftrag an ComfyUI weiter, und das fertige Bild erscheint klein im Chat; ein Klick zeigt es groß. Passen beide nicht zusammen auf die Grafikkarte, macht das Textmodell nach 45 Sekunden Pause Platz und lädt bei der nächsten Nachricht neu. Gilt ab dem nächsten Start des Modells.",
-        "An, wenn du Bilder im Chat möchtest. Während du spielst, malt es nichts, dann fehlt der Platz.",
+        "An, wenn du Bilder im Chat möchtest. Belegt ein anderes Programm die Grafikkarte, fehlt der Platz und es malt nichts.",
     ),
     (
         "Agent-Modus",
@@ -147,22 +147,22 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     (
         "ComfyUI entladen nach",
         "So lange nach dem letzten Bild behält ComfyUI sein Modell auf der Grafikkarte, auch wenn du das Bild im Browser gerechnet hast. ComfyUI selbst läuft danach weiter, nur das nächste Bild dauert etwas länger. Startest du ein Textmodell, macht ComfyUI in jedem Fall vorher Platz.",
-        "30 Minuten; kürzer, wenn du nebenher spielst.",
+        "30 Minuten; kürzer, wenn auch andere Programme die Grafikkarte brauchen.",
     ),
     // ---- LiteLLM
     (
-        "Zugang für OpenCode und andere Programme",
+        "Zugang für andere Programme",
         "Mit diesen beiden Angaben verbindest du andere Programme. Trage die Adresse als „Base URL“ ein und den Schlüssel als „API Key“. Danach sieht das Programm alle deine Modelle in einer Liste.",
         "",
     ),
     (
-        "Name in OpenCode",
+        "Name für Programme",
         "Unter diesem Namen erscheint das Modell in anderen Programmen.",
         "Den Vorschlag behalten. Änderst du ihn, musst du das Modell im anderen Programm neu auswählen.",
     ),
     (
         "Chat-Modelle können",
-        "Was du anderen Programmen über die Modelle dieses Anbieters sagst. „Werkzeuge“ heißt: Das Modell kann Dateien lesen oder Befehle ausführen lassen, das braucht OpenCode.",
+        "Was du anderen Programmen über die Modelle dieses Anbieters sagst. „Werkzeuge“ heißt: Das Modell kann Dateien lesen oder Befehle ausführen lassen, das brauchen Programmierhelfer wie OpenCode.",
         "Werkzeuge an. Den Rest nur, wenn der Anbieter es so beschreibt.",
     ),
     // ---- ComfyUI
@@ -224,7 +224,7 @@ const BEGRIFFE: &[(&str, &str, &str)] = &[
     ),
     (
         "Für andere freihalten",
-        "So viel Grafikspeicher benutzt ComfyUI nicht. Hilft, wenn nebenher ein Spiel läuft oder der PC beim Bilderrechnen ruckelt.",
+        "So viel Grafikspeicher benutzt ComfyUI nicht. Hilft, wenn auch andere Programme die Grafikkarte brauchen oder der PC beim Bilderrechnen ruckelt.",
         "0, bei Rucklern 1 bis 2 GB.",
     ),
     (
@@ -283,7 +283,7 @@ pub const EINFUEHRUNGEN: &[(&str, Einfuehrung)] = &[
             schritte: &[
                 "ComfyUI installieren, starten und „Im Browser öffnen“ anklicken.",
                 "Ein Bildmodell herunterladen, zum Beispiel über die Vorlagen in ComfyUI. Es zeigt dort an, welche Dateien fehlen und wohin sie gehören.",
-                "Im Browser wählst du das Modell in ComfyUI selbst. Für Bilder im Chat und in OpenCode trägst du es unter „Bildmodelle“ ein.",
+                "Im Browser wählst du das Modell in ComfyUI selbst. Für Bilder im Chat und in anderen Programmen trägst du es unter „Bildmodelle“ ein.",
             ],
         },
     ),

@@ -1,6 +1,6 @@
 //! ComfyUI portable: installierte und neueste Version, Installation, Uebernahme einer vorhandenen, Update.
 
-use super::{BildEinstellungen, ORDNER, beenden, einstellungen_laden, einstellungen_speichern, erreichbar, log_pfad, pid};
+use super::{BildEinstellungen, ORDNER, einstellungen_laden, einstellungen_speichern, erreichbar, log_pfad, prozess as laufendes, stoppen};
 use crate::kern::{Art, Geteilt};
 use crate::pakete::{self, Paket};
 use crate::vorgang::{Ergebnis, Vorgang};
@@ -102,10 +102,10 @@ pub fn installieren(ziel: &Path, v: &Vorgang) -> Ergebnis {
 /// Aktualisieren mit dem Updater, den ComfyUI mitbringt (stabile Fassung, legt einen Sicherungszweig an)
 pub fn aktualisieren(v: &Vorgang, z: &Geteilt) -> Ergebnis {
     let b = einstellungen_laden();
-    if pid().is_none() && erreichbar(&b.comfy_url) {
+    if laufendes().is_none() && erreichbar(&b.comfy_url) {
         return Err("ComfyUI läuft außerhalb von Llama Control. Bitte dort beenden und noch einmal versuchen.".into());
     }
-    beenden();
+    stoppen();
     let ordner = Path::new(&b.comfy_ordner);
     let update = ordner.join("update");
     let vorher = b.version().unwrap_or_default();

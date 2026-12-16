@@ -96,7 +96,7 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   Antwort durch. `POST /v1/images/generations` erzeugt Bilder über ComfyUI; läuft ComfyUI nicht, startet die Weiche
   es unsichtbar (Log `logs\comfyui.log`). Ein Wechsel wartet, bis laufende Antworten fertig sind (höchstens 20 Minuten).
   Der Schalter „Bei Anfragen laden“ (Reiter Modelle unten links, Infobereich, `POST 8099/auto_laden?an=0`)
-  schaltet Laden, Wechseln und Bilder ab, etwa beim Spielen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
+  schaltet Laden, Wechseln und Bilder ab, etwa wenn andere Programme die Grafikkarte brauchen. Vor einem Sprachmodell gibt ComfyUI seinen Grafikspeicher ab (`/free`).
   Bildmodelle stehen in `bilder.json`; „Bildmodelle suchen“ findet SDXL, FLUX 1, FLUX 2 Klein, FLUX 3 und Qwen-Image 2.1 im ComfyUI-Modellordner (am Inhalt der
   Datei erkannt, nur mit allen Zusatzdateien; LoRA und Vorspann je Eintrag möglich).
 - **Fähigkeiten:** Werkzeuge und Denken liest die Steuerung aus dem Chat-Template der GGUF, Bilder aus `mmproj`.
@@ -105,8 +105,8 @@ OpenCode ─► LiteLLM 127.0.0.1:4000 ─┬─► Cloud-Anbieter (aus litellm\
   beim Start, bei „Neu einlesen“ und alle 6 Stunden und startet LiteLLM nur neu, wenn sich etwas geändert hat
   (Log `logs\litellm.log`). Bedienung im Reiter **LiteLLM**, alles als Formular:
   - **Übersicht:** Status, Starten/Neu starten/Anhalten, Update (Versionen von PyPI, empfohlen ab 7 Tagen Alter,
-    danach Prüfung auf fremde `.pth`-Dateien), Zugang für OpenCode.
-  - **Modelle:** Tabellen für lokale Modelle, je Anbieter und Bildmodelle: an/aus, Name in OpenCode, Art
+    danach Prüfung auf fremde `.pth`-Dateien), Zugang für andere Programme.
+  - **Modelle:** Tabellen für lokale Modelle, je Anbieter und Bildmodelle: an/aus, Name für Programme, Art
     (Chat/Embedding/Bild, sonst gemeldet oder am Namen erraten), Kontext (meldet der Anbieter, überschreibbar), Werkzeuge, Denken, Bilder.
   - **Anbieter:** Name, Adresse, Schlüssel-Variable, „Modelle automatisch holen“, Vorgaben.
   - **Schlüssel:** je Schlüssel eine Karte mit Quelle (Windows-Variable oder `.env`).

@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 static GPU_SPERRE: Mutex<()> = Mutex::new(());
 /// Ende des letzten Bildes, egal wer es angefordert hat; None, wenn ComfyUI seinen Grafikspeicher schon abgegeben hat
 static LETZTES_BILD: Mutex<Option<Instant>> = Mutex::new(None);
+/// Bildmodell des laufenden oder letzten Auftrags, und ob ComfyUI gerade rechnet
+static COMFY_MODELL: Mutex<Option<(String, bool)>> = Mutex::new(None);
 /// Kopfzeile, mit der LiteLLM seine Verbrauchsmeldungen ausweist; der Schluessel gilt bis zum Programmende
 pub const MELDE_KOPF: &str = "x-llama-control";
 pub static MELDE_SCHLUESSEL: LazyLock<String> = LazyLock::new(|| system::zufall_hex(16));
@@ -92,21 +94,38 @@ pub fn ruhe() -> Option<MutexGuard<'static, ()>> {
 }
 
 /// Auch Bilder mitzaehlen, die jemand in ComfyUI selbst rechnet. true, solange es rechnet.
-fn comfy_beobachten() -> bool {
+pub fn comfy_beobachten() -> bool {
     /// Nummer des letzten bekannten Auftrags
     static GESEHEN: Mutex<Option<String>> = Mutex::new(None);
-    let beschaeftigt = comfy::beschaeftigt();
-    let Ok(letzter) = comfy::letzter_auftrag() else {
+    let Some(jetzt) = comfy::auftraege() else {
         // ohne Auskunft lieber annehmen, dass es noch Modelle haelt
         sperren(&LETZTES_BILD).get_or_insert_with(Instant::now);
-        return beschaeftigt;
+        return false;
     };
     let mut gesehen = sperren(&GESEHEN);
-    if beschaeftigt || (letzter.is_some() && *gesehen != letzter) {
+    if jetzt.rechnet || (jetzt.letzter.is_some() && *gesehen != jetzt.letzter) {
         *sperren(&LETZTES_BILD) = Some(Instant::now());
-        *gesehen = letzter;
+        *gesehen = jetzt.letzter;
     }
-    beschaeftigt
+    *sperren(&COMFY_MODELL) = jetzt.modell.map(|name| (name, jetzt.rechnet));
+    jetzt.rechnet
+}
+
+/// Bildmodell, das ComfyUI gerade geladen hat, und ob es rechnet
+pub fn comfy_modell(speicher: &Speicher) -> Option<(String, bool)> {
+    /// So viel belegt Windows selbst hoechstens (MiB). Ist nicht mehr belegt, wurde das Modell anderswo entladen,
+    /// etwa in ComfyUI; das meldet es nicht.
+    const OHNE_MODELL_MIB: f64 = 2_000.0;
+    let (name, rechnet) = sperren(&COMFY_MODELL).clone()?;
+    let leer = speicher.gpu_gesamt > 0.0 && speicher.gpu_belegt < OHNE_MODELL_MIB;
+    (rechnet || (comfy_haelt_speicher() && !leer)).then_some((name, rechnet))
+}
+
+/// Auf Knopfdruck: ComfyUI gibt seinen Grafikspeicher ab
+pub fn comfy_entladen() {
+    comfy_beobachten();
+    *sperren(&LETZTES_BILD) = None;
+    comfy::freigeben();
 }
 
 /// Vor dem Start eines Sprachmodells: ComfyUI soll Platz machen, ausser es rechnet gerade
@@ -344,7 +363,7 @@ fn bild_erzeugen(anfrage: &Value, z: &Geteilt, kern: &Steuerung) -> Result<Value
 pub const BILD_PLATZ_MIB: f64 = 10_000.0;
 
 /// Wartet, bis neben dem Chat genug Grafikspeicher frei ist: Das Sprachmodell schlaeft nach einer Pause von selbst ein.
-/// Ein Spiel wird nie verdraengt.
+/// Andere Programme werden nie verdraengt.
 fn platz_abwarten(z: &Geteilt) -> Result<(), Absage> {
     let beginn = Instant::now();
     loop {
@@ -353,8 +372,7 @@ fn platz_abwarten(z: &Geteilt) -> Result<(), Absage> {
             return Ok(());
         }
         if beginn.elapsed() > Duration::from_secs(startbefehl::SCHLAF_NACH_S + 45) {
-            let text =
-                "Auf der Grafikkarte sind nur {} GB frei, für ein Bild braucht es etwa {}. Läuft ein Spiel oder ein anderes Programm?";
+            let text = "Auf der Grafikkarte sind nur {} GB frei, für ein Bild braucht es etwa {}. Benutzt gerade ein anderes Programm die Grafikkarte?";
             let text = text.replacen("{}", &speicher::gb(s.gpu_frei), 1).replacen("{}", &speicher::gb(BILD_PLATZ_MIB), 1);
             z.log(format!("Bild im Chat: {text}"), Art::Warn);
             return Err((503, text));

@@ -185,6 +185,13 @@ fn betriebszustand(ui: &mut egui::Ui, z: &Zustand) {
         hinweis(ui, format!("lädt … {} % · {} s", z.fortschritt, z.sekunden));
         return;
     }
+    if z.schlaeft {
+        textzeile(ui, |ui| {
+            punkt(ui, Ton::Aus);
+            hinweis(ui, format!("schläft auf Port {} · Grafikspeicher frei, die nächste Nachricht lädt das Modell wieder", z.port));
+        });
+        return;
+    }
     textzeile(ui, |ui| {
         punkt(ui, Ton::Gut);
         let mut t = format!("läuft auf Port {}", z.port);
@@ -270,7 +277,7 @@ fn kontext_hinweis(ui: &mut egui::Ui, plan: &Plan) {
     if plan.modus == Modus::Cache && plan.fehlt_gpu > 0.0 {
         hinweis(ui, "Deshalb füllt der Experten-Cache den freien Platz auf. Mehr Kontext macht ihn kleiner, der Bedarf bleibt gleich.");
     }
-    // Windows selbst braucht ein bis zwei GB; darueber ist es meist ein Spiel
+    // Windows selbst braucht ein bis zwei GB; darueber sind es andere Programme
     let fremd = plan.speicher.gpu_gesamt - plan.speicher.gpu_frei;
     if fremd > 3.0 * 1024.0 {
         meldung(ui, Ton::Warnung, format!("Andere Programme belegen gerade {} GB Grafikspeicher.", gb(fremd)));

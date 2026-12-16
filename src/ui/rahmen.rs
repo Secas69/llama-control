@@ -4,7 +4,7 @@ use super::dienste::{Dienst, Lage};
 use super::elemente::*;
 use super::{Ansicht, App, hilfe};
 use crate::kern::{self, Art, Zustand};
-use crate::{comfy, konfig, litellm, system};
+use crate::{comfy, konfig, litellm, system, weiche};
 use eframe::egui::{self, RichText, Vec2};
 
 // Platz in der Kopfzeile: Name, eine Speicheranzeige und die beiden Knoepfe, je mit Abstand
@@ -63,6 +63,7 @@ impl App {
     fn reiter(&self, z: &Zustand) -> [(Ansicht, ReiterStand); 4] {
         let stand = |ton, text: &str, update| ReiterStand { ton: Some(ton), text: text.into(), update };
         let modell = match (z.laeuft, z.bereit) {
+            (true, true) if z.schlaeft => stand(Ton::Aus, "schläft, GPU frei", None),
             (true, true) => stand(Ton::Gut, z.modell_name.as_deref().unwrap_or("Modell"), None),
             (true, false) => stand(Ton::Warnung, &format!("lädt {} %", z.fortschritt), None),
             _ => stand(Ton::Aus, "keins geladen", None),
@@ -77,7 +78,11 @@ impl App {
         let update = self.dienste.comfy.update();
         let comfy = match self.dienste.comfy.lage() {
             Lage::Startet => stand(Ton::Warnung, "startet …", None),
-            lage => dienst(lage == Lage::Bereit, comfy::eingerichtet(), update),
+            Lage::Bereit => match weiche::comfy_modell(&z.speicher) {
+                Some((name, _)) => stand(Ton::Gut, &name, update),
+                None => stand(Ton::Gut, "läuft, kein Modell", update),
+            },
+            Lage::Aus => dienst(false, comfy::eingerichtet(), update),
         };
         [
             (Ansicht::Modelle, modell),

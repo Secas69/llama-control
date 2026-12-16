@@ -7,7 +7,7 @@ use crate::threads::{self, sperren};
 use crate::ui::elemente::*;
 use crate::ui::ordner::Zweck;
 use crate::vorgang::Vorgang;
-use crate::{konfig, litellm, pakete};
+use crate::{konfig, litellm, pakete, weiche};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,8 @@ struct Erreichbar {
     prueft: bool,
     /// Prozess, der schon einmal geantwortet hat. Beim Rechnen antwortet ComfyUI manchmal nicht, bereit ist es trotzdem.
     bereit: Option<u32>,
+    /// laeuft aus dem eingestellten Ordner, laesst sich also beenden
+    stoppbar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,12 +105,29 @@ impl ComfyUi {
             let ziel = self.erreichbar.clone();
             std::thread::spawn(move || {
                 let ja = comfy::erreichbar(&comfy::einstellungen_laden().comfy_url);
+                if ja {
+                    weiche::comfy_beobachten();
+                }
+                let stoppbar = ja && comfy::prozess().is_some();
                 let mut e = sperren(&ziel);
                 let bereit = if ja { eigener } else { e.bereit };
-                *e = Erreichbar { zuletzt: Some(Instant::now()), ja, prueft: false, bereit };
+                *e = Erreichbar { zuletzt: Some(Instant::now()), ja, prueft: false, bereit, stoppbar };
             });
         }
         lage
+    }
+
+    /// Laesst es sich von hier beenden?
+    fn stoppbar(&self) -> bool {
+        comfy::pid().is_some() || sperren(&self.erreichbar).stoppbar
+    }
+
+    fn stoppen(&self) {
+        let stand = self.erreichbar.clone();
+        std::thread::spawn(move || {
+            comfy::stoppen();
+            *sperren(&stand) = Default::default();
+        });
     }
 
     pub fn laeuft(&self) -> bool {
@@ -123,13 +142,16 @@ impl ComfyUi {
 impl Dienste {
     pub(super) fn comfy_kopf(&mut self, ui: &mut egui::Ui) {
         let url = comfy::einstellungen_laden().comfy_url;
-        let eigen = comfy::pid();
         let lage = self.comfy.lage();
-        let (ton, stand) = match (lage, eigen) {
-            (Lage::Startet, _) => (Ton::Warnung, "startet … das kann eine Minute dauern".into()),
-            (Lage::Bereit, Some(p)) => (Ton::Gut, format!("läuft unter {url} · Prozess {p}")),
-            (Lage::Bereit, None) => (Ton::Gut, format!("läuft unter {url} · außerhalb gestartet")),
-            (Lage::Aus, _) => (Ton::Aus, "gestoppt · startet bei der ersten Bildanfrage von selbst".into()),
+        let geladen = || match weiche::comfy_modell(&self.z.lesen().speicher) {
+            Some((name, true)) => format!("rechnet mit {name}"),
+            Some((name, false)) => format!("{name} geladen"),
+            None => "kein Modell geladen".into(),
+        };
+        let (ton, stand) = match lage {
+            Lage::Startet => (Ton::Warnung, "startet … das kann eine Minute dauern".into()),
+            Lage::Bereit => (Ton::Gut, format!("läuft · {}", geladen())),
+            Lage::Aus => (Ton::Aus, "gestoppt · startet bei der ersten Bildanfrage von selbst".into()),
         };
         let vorgang = &self.comfy.vorgang;
         kopfzeile(ui, "ComfyUI", ton, &stand, |ui| {
@@ -142,17 +164,19 @@ impl Dienste {
                 }
                 return;
             }
-            let hilfe = "Öffnet die Oberfläche von ComfyUI. Dort erzeugst du Bilder und findest Vorlagen samt Download der Modelle.";
+            let hilfe = format!(
+                "Öffnet die Oberfläche von ComfyUI unter {url}. Dort erzeugst du Bilder und findest Vorlagen samt Download der Modelle."
+            );
             if lage == Lage::Bereit && hauptknopf(ui, true, symbol::CHAT, "Im Browser öffnen").on_hover_text(hilfe).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
             }
-            let stopp = knopf(ui, eigen.is_some(), Some(symbol::STOPP), "Stopp");
-            if stopp.on_disabled_hover_text("Außerhalb gestartet, bitte dort beenden").clicked() {
-                comfy::beenden();
+            let stopp = knopf(ui, self.comfy.stoppbar(), Some(symbol::STOPP), "Stopp");
+            if stopp.on_disabled_hover_text("Läuft aus einem anderen Ordner, bitte dort beenden").clicked() {
+                self.comfy.stoppen();
             }
             if lage == Lage::Bereit && knopf(ui, vorgang.frei(), None, "Grafikspeicher freigeben").clicked() {
                 vorgang.starten("ComfyUI gibt Grafikspeicher frei …", |_| {
-                    comfy::freigeben();
+                    weiche::comfy_entladen();
                     Ok("Die Modelle in ComfyUI sind entladen.".into())
                 });
             }

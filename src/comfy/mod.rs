@@ -108,15 +108,19 @@ impl BildEinstellungen {
         aus_optionen.unwrap_or_else(|| Path::new(&self.comfy_ordner).join("ComfyUI").join("models"))
     }
 
+    /// Port aus der Adresse
+    fn port(&self) -> u16 {
+        self.comfy_url.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(8188)
+    }
+
     /// Argumente fuer den Start: die eingestellten, dazu Modellordner und Port aus der Adresse
     pub fn startargumente(&self) -> Vec<String> {
         let mut a = self.comfy_argumente.clone();
         if !self.modell_ordner.is_empty() {
             argumente::wert_setzen(&mut a, MODELLE, Some(&self.modell_ordner));
         }
-        let port = self.comfy_url.trim_end_matches('/').rsplit(':').next().filter(|p| p.parse::<u16>().is_ok());
-        if let Some(p) = port.filter(|p| *p != "8188" && !argumente::hat(&a, "--port")) {
-            argumente::wert_setzen(&mut a, "--port", Some(p));
+        if self.port() != 8188 && !argumente::hat(&a, "--port") {
+            argumente::wert_setzen(&mut a, "--port", Some(&self.port().to_string()));
         }
         a
     }

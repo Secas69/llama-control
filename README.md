@@ -16,7 +16,7 @@ endpoint for all your models.** Written in Rust (egui). No browser UI.
 - **Loads the right model on demand.** Programs talk to one OpenAI-compatible endpoint. If they ask for a model that is not
   loaded, Llama Control switches to it. Running answers are finished first.
 - **Frees your GPU when you are done.** Unused models are unloaded after a time you choose (30 minutes by default). A switch
-  turns automatic loading off, for example while gaming.
+  turns automatic loading off, for example when other programs need the GPU.
 - **Combines local and cloud models.** It manages a local [LiteLLM](https://github.com/BerriAI/litellm) proxy, so tools such as
   OpenCode see local models, cloud providers and image models in one list. Everything is set up with forms, not config files.
 - **Shows what you use.** Requests and tokens per day and model. Only numbers are stored, never your conversations.

@@ -41,7 +41,7 @@ impl App {
         if kuerzen {
             ui.label(format!("• Den Kontext auf höchstens {}K stellen", kontext / 1024));
         }
-        ui.label("• Spiele und andere Programme schließen, die die Grafikkarte benutzen");
+        ui.label("• Andere Programme schließen, die die Grafikkarte benutzen");
         ui.label("• Ein kleineres Modell nehmen, oder dasselbe in einer kleineren Fassung (Q4 statt Q6)");
         ui.add_space(8.0);
         ui.horizontal(|ui| {

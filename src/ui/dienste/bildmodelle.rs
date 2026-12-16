@@ -12,7 +12,7 @@ impl Dienste {
         let (b, geaendert) = self.entwuerfe.comfy.bearbeiten();
         hinweis(
             ui,
-            "Diese Modelle malen Bilder im Chat und für OpenCode. In ComfyUI selbst brauchst du die Liste nicht: \
+            "Diese Modelle malen Bilder im Chat und für andere Programme. In ComfyUI selbst brauchst du die Liste nicht: \
              Es startet ohne Modell, du wählst es dort in den Nodes.",
         );
         ui.add_space(4.0);
@@ -67,7 +67,7 @@ impl Dienste {
 fn formular(ui: &mut egui::Ui, nr: usize, m: &mut BildModell, dateien: &Modelldateien) -> bool {
     let mut geaendert = false;
     zeile(ui, "Anzeigename", |ui| geaendert |= textfeld(ui, &mut m.name, 320.0, "").changed());
-    zeile(ui, "Name in OpenCode", |ui| {
+    zeile(ui, "Name für Programme", |ui| {
         let mut name = litellm::name_bild(m);
         if textfeld(ui, &mut name, 320.0, "").changed() {
             m.litellm_name = name;
