@@ -30,10 +30,10 @@ use self::elemente::*;
 use self::llamacpp::LlamaCpp;
 use self::ordner::OrdnerWahl;
 use crate::fenster::{self, Fenster, Wunsch};
-use crate::kern::{Art, Befehl, Geteilt, Steuerung, Zustand};
+use crate::kern::{Art, Geteilt, Steuerung, Zustand};
 use crate::konfig::{self, Einstellungen, Modell, ModellDatei, Profil};
 use crate::plan::{self, Messung, Plan};
-use crate::vorgang::Vorgang;
+use crate::vorgang::{Ergebnis, Vorgang};
 use crate::{analyse, comfy, hilfsmodelle, litellm, tray};
 use eframe::egui;
 use std::collections::BTreeMap;
@@ -100,6 +100,8 @@ struct App {
     meldung: Option<(String, Instant)>,
     protokoll_offen: bool,
     beenden: bool,
+    /// laeuft nach „Steuerung beenden“: Antwort des Kerns und wann gefragt wurde
+    ende: Option<(Receiver<Ergebnis>, Instant)>,
     /// >0: unsichtbar gestartet, nach so vielen Bildern ausblenden
     verstecken_nach: u8,
     /// Fenster liegt noch ausserhalb des Bildschirms (versteckter Start)
@@ -181,6 +183,7 @@ impl App {
             meldung: None,
             protokoll_offen: false,
             beenden: false,
+            ende: None,
             verstecken_nach: if versteckt { 3 } else { 0 },
             ausserhalb: versteckt,
             #[cfg(debug_assertions)]
@@ -356,8 +359,11 @@ impl App {
                 litellm::stoppen();
                 comfy::beenden();
                 hilfsmodelle::alle_beenden();
-                self.kern.senden(Befehl::Ende);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if self.ende.is_none() {
+                    // Der Kern beendet seinen llama-server und meldet sich; das Fenster bleibt bis dahin offen
+                    // und schliesst in `vorbereiten`, damit die Oberflaeche solange nicht einfriert.
+                    self.ende = Some((self.kern.beenden(), Instant::now()));
+                }
             }
         }
     }
@@ -379,6 +385,15 @@ impl App {
         self.verstecken(ctx);
         while let Ok(wunsch) = self.wuensche.try_recv() {
             self.erfuellen(wunsch, ctx);
+        }
+        // nach „Beenden“: Fenster erst schliessen, wenn der Kern den llama-server beendet hat
+        let ende_fertig = self.ende.as_ref().is_some_and(|(ende, seit)| match ende.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => seit.elapsed() > Duration::from_secs(30),
+            _ => true,
+        });
+        if ende_fertig {
+            self.ende = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.startmodell_aufnehmen();
         self.dateien_pruefen();

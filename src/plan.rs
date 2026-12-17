@@ -321,7 +321,7 @@ fn restliches(mut plan: Plan, a: &Analyse, p: &Profil) -> Plan {
 /// KV-Cache, Rechenpuffer und Reserve: gemessen, wenn das Modell schon einmal lief, sonst geschaetzt
 fn nebenbedarf(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messung>, plan: &mut Plan) -> Nebenbedarf {
     // KV je Token: Messung > Eintrag in modelle.json > Schaetzung aus dem GGUF
-    let ((kib_q8, kv_fest), quelle) = if let Some(k) = messung.and_then(|m| m.kv_anteile(a)) {
+    let ((kib_q8, kv_fest), kv_quelle) = if let Some(k) = messung.and_then(|m| m.kv_anteile(a)) {
         (k, "gemessen")
     } else if let Some(k) = modell.kv_kib_je_token {
         ((k, 0.0), "modelle.json")
@@ -330,7 +330,7 @@ fn nebenbedarf(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messun
     };
     let faktor = kv_faktor(&p.kv);
     plan.kv_kib = kib_q8 * faktor;
-    plan.kv_quelle = quelle;
+    plan.kv_quelle = kv_quelle;
     let kv_wachsend = p.kontext as f64 * plan.kv_kib / 1024.0;
     let kv = kv_wachsend + kv_fest + fenster_mib(a, p.kontext, p.parameter.ubatch) * faktor;
 
@@ -341,12 +341,22 @@ fn nebenbedarf(modell: &Modell, a: &Analyse, p: &Profil, messung: Option<&Messun
     };
     plan.rechen_quelle = quelle;
 
-    // Gibt es eine Messung, bei der alles auf der GPU lag, gilt deren Gesamtsumme (auf den Kontext
-    // hochgerechnet). Das Protokoll listet MTP-Puffer doppelt; der Rest wird zur Reserve.
-    let voll_gemessen = messung.filter(|m| m.gpu_modell_mib >= 0.9 * a.gewichte_mib() && m.gpu_gesamt_mib > 0.0);
+    // Gibt es eine Messung, bei der alles auf der GPU lag und die ihre KV-Werte nennt, gilt deren
+    // Gesamtsumme. Was darin mit den Einstellungen von damals gerechnet wurde (KV, Rechenpuffer),
+    // nehmen wir heraus und setzen die Werte dieses Profils ein; sonst verfaelscht ein anderer
+    // Kontext, ein anderes KV-Format oder ein anderer ubatch die Summe. Das Protokoll listet
+    // MTP-Puffer doppelt; der Rest wird zur Reserve.
+    let voll_gemessen = messung.filter(|m| {
+        m.gpu_modell_mib >= 0.9 * a.gewichte_mib() && m.gpu_gesamt_mib > 0.0 && kv_quelle == "gemessen"
+    });
     let Some(m) = voll_gemessen else { return Nebenbedarf { kv, kv_wachsend, rechen, reserve: RESERVE_MIB } };
     plan.rechen_quelle = "aus Gesamtmessung";
-    let gesamt = m.gpu_gesamt_mib + (p.kontext as f64 - m.kontext as f64) * plan.kv_kib / 1024.0;
+    let kv_alt = m.kv_mib + m.rs_mib.unwrap_or(0.0);
+    let rechen_alt = (m.rechen_mib > 0.0 && m.ubatch > 0).then_some(m.rechen_mib);
+    let mut gesamt = m.gpu_gesamt_mib - kv_alt + kv;
+    if let Some(alt) = rechen_alt {
+        gesamt += rechen - alt;
+    }
     let rest = gesamt - (a.gewichte_mib() + kv + rechen);
     Nebenbedarf { kv, kv_wachsend, rechen: (rechen + rest.min(0.0)).max(0.0), reserve: rest.max(0.0) }
 }
@@ -455,6 +465,56 @@ mod tests {
         let p = rechnen(65_536, 24_000.0, &m(20_700.0));
         assert_eq!(teil(&p, Teil::Reserve), 0.0);
         assert!(teil(&p, Teil::Rechen) < 675.0 && teil(&p, Teil::Dicht) == 2_300.0);
+    }
+
+    #[test]
+    fn anderes_kv_format_verfaelscht_die_gesamtmessung_nicht() {
+        let m = Messung { gpu_modell_mib: 19_500.0, gpu_gesamt_mib: 21_500.0, ..alt() };
+        let s = Speicher { gpu_frei: 40_000.0, gpu_gesamt: 49_152.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
+        let p = Profil { kontext: 65_536, kv: "f16".into(), ..Default::default() };
+        let plan = planen(&Modell::default(), &analyse(), &p, Some(&m), &s);
+        let kv_neu = kv(&plan);
+        assert!(kv_neu > 1_500.0 && kv_neu < 1_700.0, "{kv_neu}");
+        // gemessener KV-Anteil (913) wird durch den neuen ersetzt, nicht nur die Kontextdifferenz ergaenzt
+        assert!((plan.gpu_bedarf() - (21_500.0 - 913.0 + kv_neu)).abs() < 0.01, "{}", plan.gpu_bedarf());
+    }
+
+    #[test]
+    fn anderer_ubatch_verfaelscht_die_gesamtmessung_nicht() {
+        let m = Messung { gpu_modell_mib: 19_500.0, gpu_gesamt_mib: 21_500.0, ..alt() };
+        let s = Speicher { gpu_frei: 40_000.0, gpu_gesamt: 49_152.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
+        let parameter = crate::konfig::Parameter { ubatch: 4096, ..Default::default() };
+        let p = Profil { kontext: 65_536, parameter, ..Default::default() };
+        let plan = planen(&Modell::default(), &analyse(), &p, Some(&m), &s);
+        let rechen = plan.gpu.iter().find(|t| t.0 == Teil::Rechen).unwrap().1;
+        assert_eq!(rechen, 1_350.0);
+        // Rechenpuffer waechst mit dem ubatch: 675 -> 1350
+        assert!((plan.gpu_bedarf() - (21_500.0 - 675.0 + 1_350.0)).abs() < 0.01, "{}", plan.gpu_bedarf());
+    }
+
+    #[test]
+    fn kv_format_wechsel_ohne_gemessenen_rechenpuffer() {
+        // die Messung nennt KV-Werte, aber keinen Rechenpuffer: der KV-Anteil muss trotzdem ersetzt werden
+        let m = Messung { gpu_modell_mib: 19_500.0, gpu_gesamt_mib: 21_500.0, rechen_mib: 0.0, ..alt() };
+        let s = Speicher { gpu_frei: 40_000.0, gpu_gesamt: 49_152.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
+        let p = Profil { kontext: 65_536, kv: "f16".into(), ..Default::default() };
+        let plan = planen(&Modell::default(), &analyse(), &p, Some(&m), &s);
+        let kv_neu = kv(&plan);
+        assert!(kv_neu > 1_500.0 && kv_neu < 1_700.0, "{kv_neu}");
+        assert!((plan.gpu_bedarf() - (21_500.0 - 913.0 + kv_neu)).abs() < 0.01, "{}", plan.gpu_bedarf());
+    }
+
+    #[test]
+    fn unvollstaendige_messung_gilt_nicht_als_gesamtmessung() {
+        // ohne KV-Werte in der Messung darf deren Gesamtsumme nicht fortgeschrieben werden
+        let m = Messung { gpu_modell_mib: 19_500.0, gpu_gesamt_mib: 21_500.0, kv_mib: 0.0, ..alt() };
+        let s = Speicher { gpu_frei: 40_000.0, gpu_gesamt: 49_152.0, ram_frei: 25_000.0, ram_gesamt: 32_700.0, ..Default::default() };
+        let p = Profil { kontext: 65_536, ..Default::default() };
+        let plan = planen(&Modell::default(), &analyse(), &p, Some(&m), &s);
+        assert_ne!(plan.rechen_quelle, "aus Gesamtmessung");
+        // Gewichte + geschaetzter KV + gemessener Rechenpuffer + Reserve
+        let erwartet = 19_500.0 + 748.8 + 675.0 + 512.0;
+        assert!((plan.gpu_bedarf() - erwartet).abs() < 0.5, "{}", plan.gpu_bedarf());
     }
 
     #[test]

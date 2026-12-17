@@ -38,6 +38,18 @@ fn job() -> HANDLE {
     }) as HANDLE
 }
 
+/// Bindet einen selbst gestarteten Prozess an das Job-Objekt der Steuerung: endet sie, endet auch er.
+pub fn an_steuerung_binden(kind: &Child) -> Result<(), String> {
+    let job = job();
+    if job.is_null() {
+        return Err("Job-Objekt nicht verfuegbar.".into());
+    }
+    if unsafe { AssignProcessToJobObject(job, kind.as_raw_handle() as HANDLE) } == 0 {
+        return Err(format!("Prozess konnte nicht an die Steuerung gebunden werden: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 /// Ein Dienst, von dem es hoechstens einen eigenen Prozess gibt
 pub struct Dienstprozess(Mutex<Option<Child>>);
 
@@ -172,6 +184,24 @@ mod tests {
         assert!(alles.contains("gut =====\neins") && alles.contains("schlecht ====="), "{alles}");
         assert_eq!(letzte_zeilen(&log, 2, |z| !z.contains('d')).len(), 2);
         std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn eigener_prozess_haengt_am_job() {
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let dir = std::env::temp_dir().join(format!("llama_control_job_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut befehl = system::befehl("ping.exe");
+        befehl.args(["-n", "30", "127.0.0.1"]);
+        let datei = File::create(dir.join("a.log")).unwrap();
+        let mut kind = ausgabe_nach(&mut befehl, datei).unwrap().spawn().unwrap();
+        an_steuerung_binden(&kind).unwrap();
+        let mut drin = 0;
+        let ok = unsafe { IsProcessInJob(kind.as_raw_handle() as HANDLE, job(), &mut drin) };
+        let _ = kind.kill();
+        let _ = kind.wait();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(ok != 0 && drin != 0);
     }
 
     #[test]

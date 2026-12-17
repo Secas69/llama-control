@@ -144,6 +144,13 @@ impl Steuerung {
         rx.recv_timeout(frist).unwrap_or_else(|_| Err("Zeitüberschreitung in der Steuerung.".into()))
     }
 
+    /// Beendet den Kern-Thread und den eigenen llama-server; der Empfaenger meldet, wenn es geschehen ist
+    pub fn beenden(&self) -> Receiver<Ergebnis> {
+        let (tx, rx) = channel();
+        let _ = self.0.send(Auftrag { befehl: Befehl::Ende, antwort: Some(tx) });
+        rx
+    }
+
     /// Nimmt Befehle nur entgegen; die Funktion gibt den naechsten heraus
     #[cfg(test)]
     pub fn aufzeichnen() -> (Steuerung, impl Fn() -> Option<Befehl>) {
@@ -216,7 +223,18 @@ impl Kern {
         let mut pause = Duration::ZERO;
         loop {
             match self.rx.recv_timeout(pause) {
-                Ok(Auftrag { befehl: Befehl::Ende, .. }) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Auftrag { befehl: Befehl::Ende, antwort }) => {
+                    // der selbst gestartete llama-server geht mit der Steuerung; wartende Aufrufer erfahren es
+                    let ergebnis = self.ausfuehren(Befehl::Ende);
+                    if let Some(a) = antwort {
+                        let _ = a.send(ergebnis);
+                    }
+                    return;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = self.ausfuehren(Befehl::Ende);
+                    return;
+                }
                 Ok(Auftrag { befehl, antwort }) => {
                     let ergebnis = self.ausfuehren(befehl);
                     // erst nachsehen, dann antworten: wer wartet, findet schon den neuen Zustand vor
@@ -253,7 +271,7 @@ impl Kern {
             Befehl::Stopp => self.stopp(),
             Befehl::Neustart => self.neustart(),
             Befehl::Wechsel { modell, profil } => self.wechsel(&modell, profil),
-            Befehl::Ende => Ok(String::new()),
+            Befehl::Ende => self.server_beenden(),
         };
         if let Err(e) = &ergebnis {
             self.log(e, Art::Fehler);
@@ -290,6 +308,9 @@ impl Kern {
         let mut befehl = system::befehl(&server);
         befehl.args(&argumente).current_dir(ordner);
         let kind = prozess::ausgabe_nach(&mut befehl, log)?.spawn().map_err(|e| format!("Start fehlgeschlagen: {e}"))?;
+        if let Err(e) = prozess::an_steuerung_binden(&kind) {
+            self.log(e, Art::Warn);
+        }
         self.log(format!("Prozess-PID {}", kind.id()), Art::Info);
 
         let meldung = format!("{} startet auf Port {}.", modell.anzeige(), profil.port);
@@ -332,6 +353,29 @@ impl Kern {
         }
         self.aktiv = None;
         self.gestartet = None;
+        Ok("Server beendet.".into())
+    }
+
+    /// Beendet beim Programmende den selbst gestarteten llama-server; fremde Prozesse auf dem Port bleiben unberuehrt
+    fn server_beenden(&mut self) -> Ergebnis {
+        let laeuft = self.kind_laeuft();
+        let Some(mut k) = self.kind.take().filter(|_| laeuft) else {
+            self.aktiv = None;
+            self.gestartet = None;
+            return Ok("Es läuft kein Server.".into());
+        };
+        system::beenden(k.id(), true);
+        let _ = k.kill();
+        let _ = k.wait();
+        self.aktiv = None;
+        self.gestartet = None;
+        self.z.aendern(|z| {
+            z.laeuft = false;
+            z.bereit = false;
+            z.pid = None;
+            z.entladen_in = None;
+            z.stand += 1;
+        });
         Ok("Server beendet.".into())
     }
 
@@ -578,6 +622,73 @@ mod tests {
         let z = z.lesen();
         assert_eq!((z.protokoll.len(), z.stand), (400, 450));
         assert!(z.protokoll.back().unwrap().0.ends_with("Zeile 449"));
+    }
+
+    #[test]
+    fn ende_beendet_den_eigenen_server() {
+        let (fenster, _wuensche) = Fenster::neu();
+        let (tx, rx) = channel();
+        let log = std::env::temp_dir().join(format!("llama_control_kern_ende_{}.log", std::process::id()));
+        let kind = langlaufenden_prozess(&log);
+        let pid = kind.id();
+        let mut kern = Kern {
+            z: Geteilt::default(),
+            rx,
+            fenster,
+            kind: Some(kind),
+            gestartet: Some(Instant::now()),
+            aktiv: None,
+            zuletzt: None,
+            gemessen: true,
+            benutzt: Instant::now(),
+            zaehler: 0.0,
+            gpu_basis: 0.0,
+            gpu_modell: None,
+            agent: netz::agent_lokal(Duration::from_millis(200)),
+        };
+        let lauf = std::thread::spawn(move || kern.lauf());
+        let steuerung = Steuerung(tx);
+        assert_eq!(steuerung.ausfuehren(Befehl::Ende, Duration::from_secs(15)), Ok("Server beendet.".into()));
+        lauf.join().unwrap();
+        assert!(system::programm_pfad(pid).is_none(), "Prozess {pid} laeuft noch");
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn disconnect_beendet_den_eigenen_server() {
+        let (fenster, _wuensche) = Fenster::neu();
+        let (tx, rx) = channel::<Auftrag>();
+        let log = std::env::temp_dir().join(format!("llama_control_kern_weg_{}.log", std::process::id()));
+        let kind = langlaufenden_prozess(&log);
+        let pid = kind.id();
+        let mut kern = Kern {
+            z: Geteilt::default(),
+            rx,
+            fenster,
+            kind: Some(kind),
+            gestartet: Some(Instant::now()),
+            aktiv: None,
+            zuletzt: None,
+            gemessen: true,
+            benutzt: Instant::now(),
+            zaehler: 0.0,
+            gpu_basis: 0.0,
+            gpu_modell: None,
+            agent: netz::agent_lokal(Duration::from_millis(200)),
+        };
+        let lauf = std::thread::spawn(move || kern.lauf());
+        drop(tx);
+        lauf.join().unwrap();
+        assert!(system::programm_pfad(pid).is_none(), "Prozess {pid} laeuft noch");
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// Ein Prozess, der von selbst nicht so schnell endet (fuer die Tests oben)
+    fn langlaufenden_prozess(log: &Path) -> Child {
+        let mut befehl = system::befehl("ping.exe");
+        befehl.args(["-n", "30", "127.0.0.1"]);
+        let datei = std::fs::File::create(log).unwrap();
+        prozess::ausgabe_nach(&mut befehl, datei).unwrap().spawn().unwrap()
     }
 
     #[test]
